@@ -1,0 +1,410 @@
+"""Explicador de tela: aperte o atalho, recorte um trecho e leia a tradução no painel.
+
+Fica na bandeja do sistema (perto do relógio). Atalho padrão: Ctrl+Shift+X.
+Fluxo: tradução primeiro (rápida) → "Explicar" só quando você pede.
+Opcional: anexe o PDF do livro para respostas com o contexto dele (RAG).
+"""
+from __future__ import annotations
+
+import sys
+import threading
+import time
+import traceback
+from pathlib import Path
+
+from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QLockFile, QObject, QRunnable, Qt, QThreadPool, QTimer, Signal
+from PySide6.QtGui import QAction, QActionGroup, QColor, QFont, QGuiApplication, QIcon, QPainter, QPixmap
+from PySide6.QtWidgets import QApplication, QFileDialog, QMenu, QSystemTrayIcon
+
+import ocr
+import tema
+from config import APP_DIR, Config
+from hotkey import AtalhoGlobal
+from motores import MotorErro, Roteador
+from painel import MODOS, Painel
+from rag import IndicePDF
+from recorte import Recortador
+
+MODELOS_LOCAIS = [("qwen3-vl:4b-instruct", "Rápida (4b)"),
+                  ("qwen3-vl:8b-instruct", "Precisa (8b)")]
+
+
+class Sinais(QObject):
+    chunk = Signal(str)
+    info = Signal(str)
+    motor = Signal(str)
+    contexto = Signal(object)
+    feito = Signal(object)
+    erro = Signal(str)
+
+
+class Tarefa(QRunnable):
+    def __init__(self, fn):
+        super().__init__()
+        self.fn = fn
+        self.s = Sinais()
+        self.parar = threading.Event()
+        self.setAutoDelete(False)
+
+    def run(self):
+        try:
+            try:
+                self.s.feito.emit(self.fn(self.s, self.parar))
+            except MotorErro as e:
+                self.s.erro.emit(str(e))
+            except RuntimeError as e:
+                if "deleted" not in str(e):  # app fechando enquanto a tarefa terminava
+                    raise
+            except Exception as e:  # noqa: BLE001
+                traceback.print_exc()
+                self.s.erro.emit(f"{type(e).__name__}: {e}")
+        except RuntimeError:
+            pass
+
+
+def icone() -> QIcon:
+    pm = QPixmap(64, 64)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setBrush(QColor(tema.CLARO["primario"]))
+    p.setPen(Qt.NoPen)
+    p.drawRoundedRect(4, 4, 56, 56, 16, 16)
+    p.setPen(QColor(tema.CLARO["texto"]))
+    p.setFont(QFont("Segoe UI", 30, QFont.Bold))
+    p.drawText(pm.rect(), Qt.AlignCenter, "Σ")
+    p.end()
+    return QIcon(pm)
+
+
+def png_bytes(img: QPixmap) -> bytes:
+    ba = QByteArray()
+    buf = QBuffer(ba)
+    buf.open(QIODevice.WriteOnly)
+    img.save(buf, "PNG")
+    return bytes(ba)
+
+
+class App(QObject):
+    def __init__(self, qapp: QApplication):
+        super().__init__()
+        self.qapp = qapp
+        self.cfg = Config.load()
+        self.rot = Roteador(self.cfg)
+        self.pool = QThreadPool.globalInstance()
+        self._tarefas: set[Tarefa] = set()
+        self._atual: Tarefa | None = None      # pedido em andamento (cancelável)
+        self._req = 0
+        self.indice: IndicePDF | None = None
+
+        self.painel = Painel(self.cfg.largura_painel, self.cfg.atalho, self.cfg.modo_ia, self.cfg.tema)
+        self.painel.pedirRecorte.connect(self.recortar)
+        self.painel.pedirExplicacao.connect(self.explicar)
+        self.painel.pergunta.connect(self.perguntar)
+        self.painel.modoMudou.connect(self.mudar_modo)
+        self.painel.temaMudou.connect(self.mudar_tema)
+        self.painel.fonteMudou.connect(self.mudar_fonte)
+        self.painel.anexarPdf.connect(self.anexar_pdf)
+        self.painel.removerPdf.connect(self.remover_pdf)
+        self.painel.usarContextoMudou.connect(self.usar_contexto)
+        QGuiApplication.styleHints().colorSchemeChanged.connect(lambda *_: self.aplicar_tema())
+        self.aplicar_tema()
+
+        self.recortador = Recortador()
+        self.recortador.recortado.connect(self.ao_recortar)
+        self.recortador.cancelado.connect(self._cancelado)
+        self._painel_estava_visivel = False
+
+        self.atalho = AtalhoGlobal(self.cfg.atalho)
+        qapp.installNativeEventFilter(self.atalho)
+        self.atalho.acionado.connect(self.recortar)
+
+        self._bandeja()
+        if not self.atalho.registrar():
+            self.tray.showMessage("Explicador", f"O atalho {self.cfg.atalho} já está em uso por outro programa. "
+                                  "Troque em ~/.assistente_pdf/config.json", QSystemTrayIcon.Warning)
+        else:
+            self.tray.showMessage("Explicador pronto",
+                                  f"Aperte {self.cfg.atalho.title()} e selecione um trecho da tela.",
+                                  QSystemTrayIcon.Information, 4000)
+        self._rodar(lambda s, parar: self.rot.aquecer())   # deixa os motores prontos
+        if self.cfg.pdf_contexto and Path(self.cfg.pdf_contexto).exists():
+            self._carregar_indice(self.cfg.pdf_contexto)
+
+    # -------------------------------------------------------------- aparência
+    def _escuro(self) -> bool:
+        if self.cfg.tema == "escuro":
+            return True
+        if self.cfg.tema == "claro":
+            return False
+        return QGuiApplication.styleHints().colorScheme() == Qt.ColorScheme.Dark
+
+    def aplicar_tema(self):
+        self.painel.aplicar_tema(self._escuro(), self.cfg.tamanho_fonte)
+        if hasattr(self, "_menu"):
+            self._menu.setStyleSheet(tema.estilo(tema.paleta(self._escuro()), 14))
+
+    def mudar_tema(self, t: str):
+        self.cfg.tema = t
+        self.cfg.save()
+        self.aplicar_tema()
+
+    def mudar_fonte(self, delta: int):
+        self.cfg.tamanho_fonte = max(11, min(24, self.cfg.tamanho_fonte + delta))
+        self.cfg.save()
+        self.aplicar_tema()
+
+    # -------------------------------------------------------------- bandeja
+    def _bandeja(self):
+        self.tray = QSystemTrayIcon(icone(), self.qapp)
+        self.tray.setToolTip(f"Explicador — {self.cfg.atalho.title()} para recortar")
+        menu = QMenu()
+        menu.addAction(QAction(f"✂  Recortar trecho   {self.cfg.atalho.title()}", menu, triggered=self.recortar))
+        menu.addAction(QAction("Mostrar painel", menu, triggered=self.painel.show))
+        menu.addAction(QAction("📎  Anexar PDF do livro…", menu, triggered=self.anexar_pdf))
+        menu.addSeparator()
+        grupo = QActionGroup(menu)
+        self._acoes_modo = {}
+        for k, rot in MODOS:
+            a = QAction(rot, menu, checkable=True, checked=(k == self.cfg.modo_ia))
+            a.triggered.connect(lambda _=False, k=k: self.mudar_modo(k))
+            grupo.addAction(a)
+            menu.addAction(a)
+            self._acoes_modo[k] = a
+        menu.addSeparator()
+        sub = menu.addMenu("IA local")
+        grupo_mod = QActionGroup(sub)
+        for modelo, rot in MODELOS_LOCAIS:
+            a = QAction(rot, sub, checkable=True, checked=(modelo == self.cfg.modelo_local))
+            a.triggered.connect(lambda _=False, m=modelo: self.mudar_modelo_local(m))
+            grupo_mod.addAction(a)
+            sub.addAction(a)
+        menu.addSeparator()
+        menu.addAction(QAction("Sair", menu, triggered=self.sair))
+        self.tray.setContextMenu(menu)
+        self.tray.activated.connect(lambda r: r == QSystemTrayIcon.Trigger and self.recortar())
+        self.tray.show()
+        self._menu = menu
+        self.aplicar_tema()
+
+    def mudar_modo(self, modo: str):
+        self.cfg.modo_ia = modo
+        self.cfg.save()
+        self._acoes_modo[modo].setChecked(True)
+        i = [k for k, _ in MODOS].index(modo)
+        if self.painel.cb_modo.currentIndex() != i:
+            self.painel.cb_modo.setCurrentIndex(i)
+        self._rodar(lambda s, parar: self.rot.aquecer())
+
+    def mudar_modelo_local(self, modelo: str):
+        if modelo == self.cfg.modelo_local:
+            return
+        antigo = self.cfg.modelo_local
+        self.cfg.modelo_local = modelo
+        self.cfg.save()
+
+        def trocar(_s, _p):
+            self.rot.local.descarregar(antigo)   # libera a VRAM do modelo antigo
+            if self.cfg.modo_ia != "claude":
+                self.rot.local.pre_carregar()
+
+        self._rodar(trocar)
+
+    # -------------------------------------------------------------- PDF (RAG)
+    def anexar_pdf(self):
+        inicio = str(Path(self.cfg.pdf_contexto).parent) if self.cfg.pdf_contexto else str(Path.home())
+        caminho, _ = QFileDialog.getOpenFileName(self.painel, "Anexar PDF do livro", inicio, "PDF (*.pdf)")
+        if caminho:
+            self.painel.show()
+            self._carregar_indice(caminho)
+
+    def _carregar_indice(self, caminho: str):
+        idx = IndicePDF(caminho)
+        self.painel.set_pdf(idx.nome, "indexando…", self.cfg.usar_contexto)
+
+        def fn(s, _p):
+            idx.construir(progresso=lambda i, n: s.info.emit(f"indexando {i}/{n}"))
+            return idx
+
+        def ok(i: IndicePDF):
+            self.indice = i
+            self.cfg.pdf_contexto = caminho
+            self.cfg.save()
+            detalhe = f"{i.paginas} págs" if i.tem_texto else "sem texto (escaneado)"
+            self.painel.set_pdf(i.nome, detalhe, self.cfg.usar_contexto)
+
+        def falhou(m):
+            self.painel.set_pdf(None)
+            self.painel.set_status(f"Não consegui ler o PDF: {m}")
+
+        self._rodar(fn, feito=ok, erro=falhou,
+                    info=lambda m: self.painel.set_pdf(idx.nome, m, self.cfg.usar_contexto))
+
+    def remover_pdf(self):
+        self.indice = None
+        self.cfg.pdf_contexto = ""
+        self.cfg.save()
+        self.painel.set_pdf(None)
+
+    def usar_contexto(self, sim: bool):
+        self.cfg.usar_contexto = sim
+        self.cfg.save()
+
+    # -------------------------------------------------------------- recorte
+    def recortar(self):
+        if self.recortador.ativo:
+            return
+        p = tema.paleta(self._escuro())
+        # esconde o painel para ele não sair na "foto" da tela
+        self._painel_estava_visivel = self.painel.isVisible()
+        if self._painel_estava_visivel:
+            # opacidade 0 some na hora (o hide() do Windows tem animação e sairia na captura)
+            self.painel.setWindowOpacity(0.0)
+            self.painel.hide()
+
+            def iniciar():
+                self.painel.setWindowOpacity(1.0)
+                self.recortador.iniciar(p)
+
+            QTimer.singleShot(180, iniciar)
+        else:
+            self.recortador.iniciar(p)
+
+    def _cancelado(self):
+        if self._painel_estava_visivel:
+            self.painel.show()
+
+    def _novo_pedido(self) -> int:
+        if self._atual is not None:
+            self._atual.parar.set()   # cancela a resposta anterior (para de gastar GPU/rede)
+        self._req += 1
+        return self._req
+
+    def ao_recortar(self, img: QPixmap, screen):
+        rid = self._novo_pedido()
+        self.painel.novo(img, screen)
+        png = png_bytes(img)
+        t0 = time.perf_counter()
+        marca = {"primeiro": None, "motor": ""}
+        usar_rag = bool(self.indice and self.cfg.usar_contexto)
+        indice = self.indice
+
+        def fn(s: Sinais, parar):
+            lido = ocr.ler(png)
+            ctx_texto = None
+            if usar_rag:
+                s.info.emit("buscando no PDF…")
+                ctx = indice.contexto(lido.texto) if lido.texto.strip() else None
+                s.contexto.emit(ctx)
+                ctx_texto = ctx.texto if ctx else None
+            for c in self.rot.traduzir(png, lido, ctx_texto, s.info.emit, s.motor.emit, parar.is_set):
+                if parar.is_set():
+                    break
+                s.chunk.emit(c)
+
+        def vivo(f):
+            return lambda *a: f(*a) if rid == self._req else None
+
+        def on_chunk(c):
+            if marca["primeiro"] is None:
+                marca["primeiro"] = time.perf_counter() - t0
+                self.painel.set_status(f"{marca['motor']} · 1ª palavra em {marca['primeiro']:.1f} s")
+            self.painel.chunk(c)
+
+        def on_motor(nome):
+            marca["motor"] = nome
+            self.painel.set_status(f"{nome} · traduzindo…")
+
+        def on_contexto(ctx):
+            if ctx is None:
+                self.painel.set_contexto("📘 Nada parecido encontrado no PDF anexado")
+            else:
+                pags = ", ".join(str(p) for p in ctx.paginas)
+                self.painel.set_contexto(f"📘 Contexto do PDF: pág. {ctx.pagina_provavel} (também {pags})"
+                                         if len(ctx.paginas) > 1 else f"📘 Contexto do PDF: pág. {ctx.pagina_provavel}")
+
+        def on_feito(_):
+            total = time.perf_counter() - t0
+            self.painel.set_status(f"{marca['motor']} · tradução em {total:.1f} s")
+            self.painel.finalizar()
+
+        self._rodar(fn, chunk=vivo(on_chunk), info=vivo(lambda m: self.painel.set_status(f"{marca['motor']} · {m}")),
+                    motor=vivo(on_motor), contexto=vivo(on_contexto), feito=vivo(on_feito),
+                    erro=vivo(self.painel.erro), atual=True)
+
+    def _continuar(self, gerar, rotulo: str):
+        rid = self._novo_pedido()
+        t0 = time.perf_counter()
+
+        def fn(s: Sinais, parar):
+            for c in gerar(s, parar):
+                if parar.is_set():
+                    break
+                s.chunk.emit(c)
+
+        def vivo(f):
+            return lambda *a: f(*a) if rid == self._req else None
+
+        def on_feito(_):
+            nome = self.rot.ultimo.nome if self.rot.ultimo else ""
+            self.painel.set_status(f"{nome} · {rotulo} em {time.perf_counter() - t0:.1f} s")
+            self.painel.finalizar()
+
+        self._rodar(fn, chunk=vivo(self.painel.chunk), info=vivo(self.painel.set_status),
+                    feito=vivo(on_feito), erro=vivo(self.painel.erro), atual=True)
+
+    def explicar(self):
+        self.painel.iniciar_explicacao()
+        self.painel.set_status("explicando…")
+        self._continuar(lambda s, parar: self.rot.explicar(s.info.emit, s.motor.emit, parar.is_set), "explicação")
+
+    def perguntar(self, texto: str):
+        self.painel.iniciar_pergunta(texto)
+        self.painel.set_status("respondendo…")
+        self._continuar(lambda s, parar: self.rot.perguntar(texto, s.info.emit, s.motor.emit, parar.is_set),
+                        "resposta")
+
+    # -------------------------------------------------------------- threads
+    def _rodar(self, fn, chunk=None, info=None, motor=None, contexto=None, feito=None, erro=None, atual=False):
+        t = Tarefa(fn)
+        self._tarefas.add(t)
+        if atual:
+            self._atual = t
+        for sinal, slot in ((t.s.chunk, chunk), (t.s.info, info), (t.s.motor, motor),
+                            (t.s.contexto, contexto), (t.s.feito, feito)):
+            if slot:
+                sinal.connect(slot)
+        t.s.erro.connect(erro or (lambda m: print("erro:", m)))
+
+        def fim(*_):
+            self._tarefas.discard(t)
+            if self._atual is t:
+                self._atual = None
+
+        t.s.feito.connect(fim)
+        t.s.erro.connect(fim)
+        self.pool.start(t)
+
+    def sair(self):
+        if self._atual:
+            self._atual.parar.set()
+        self.atalho.liberar()
+        self.rot.encerrar()
+        self.tray.hide()
+        self.qapp.quit()
+
+
+def main():
+    qapp = QApplication(sys.argv)
+    qapp.setQuitOnLastWindowClosed(False)
+    APP_DIR.mkdir(parents=True, exist_ok=True)
+    trava = QLockFile(str(APP_DIR / "app.lock"))
+    if not trava.tryLock(100):
+        print("O Explicador já está aberto (veja o ícone Σ na bandeja).")
+        return
+    app = App(qapp)  # noqa: F841
+    sys.exit(qapp.exec())
+
+
+if __name__ == "__main__":
+    main()

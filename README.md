@@ -1,0 +1,97 @@
+# Assistente de Leitura (Explicador de tela)
+
+Assistente para ler livros técnicos em inglês, como *An Introduction to Statistical Learning*.
+Aperte **Ctrl+Shift+X** em qualquer programa (leitor de PDF, navegador, slides), selecione um
+trecho como na Ferramenta de Captura do Windows e veja a **tradução** num painel flutuante
+à direita da tela. Se quiser, peça a **explicação** com um clique. Funciona com texto, palavras,
+fórmulas e gráficos, porque o app tira uma "print" do que você selecionou.
+
+| Tema claro | Tema escuro |
+|---|---|
+| ![Tema claro](docs/tema-claro.png) | ![Tema escuro](docs/tema-escuro.png) |
+
+## Recursos
+
+- **Tradução primeiro.** A primeira resposta é só a tradução, que é o mais rápido. A explicação
+  (com o significado de cada símbolo, se houver fórmula) só é gerada quando você clica em
+  **Explicar** (`Ctrl+E`). Também dá para fazer perguntas livres sobre o trecho.
+- **Dois motores de IA, alternando sozinhos:**
+  - **Claude**, pelo Claude Code instalado (usa o seu plano). Fica com um processo pré-aquecido
+    para responder na hora.
+  - **IA local, offline e grátis**: Ollama + `qwen3-vl` (lê texto e imagem).
+  - No modo **Automático**, usa o Claude quando há internet e a IA local quando não há. Se um falhar, passa para o outro.
+- **RAG com o PDF do livro (opcional).** Anexe o PDF (📎 no painel) e o app pesquisa nele
+  a cada recorte, para traduzir e explicar com o contexto e os termos do próprio livro. Mostra a
+  página provável de onde veio o trecho. Demora um pouco mais.
+- **Visual moderno e acessível.** Cantos arredondados, tons pastel, temas claro, escuro ou igual
+  ao Windows (botão ◐/☀/☾). Todas as combinações de texto e fundo têm contraste nível **WCAG AAA (≥ 7:1)**;
+  rode `python tema.py` para conferir. `Ctrl +` e `Ctrl −` mudam o tamanho da letra.
+
+## Velocidade medida (RX 6600 8 GB, com o modelo já carregado)
+
+| Ação | IA local `qwen3-vl:4b` | Claude |
+|---|---|---|
+| Traduzir texto | ~0,8 s | 1ª palavra ~1,5 s · total ~4 s |
+| Traduzir fórmula/gráfico (imagem) | ~7 s | ~5 s |
+| Traduzir com RAG (PDF anexado) | ~1,4 s | ~4,5 s |
+| Explicar (sob demanda) | ~3 s | ~5–7 s |
+
+Por que a IA local é rápida:
+- O **OCR do Windows** lê o recorte em ~0,05 s. Se for texto comum, só o texto vai para a IA. Se tiver
+  fórmula, vai a imagem.
+- O modelo fica carregado na placa de vídeo, com opções fixas (mudar `num_ctx` faria o Ollama recarregar).
+- O prompt de sistema é sempre o mesmo, então o Ollama reaproveita o cache.
+- O limite de tamanho da resposta acompanha o tamanho do trecho.
+- A explicação continua a mesma conversa, então a imagem não é processada de novo.
+
+## Instalação (Windows 10/11)
+
+1. **Python 3.12** e o **[Ollama](https://ollama.com/download)** (versão 0.40 ou mais nova).
+2. Placa AMD (ex.: RX 6600): ative o Vulkan e reabra o Ollama:
+   ```powershell
+   setx OLLAMA_VULKAN 1
+   ```
+3. Baixe o modelo local (o 8b é opcional, mais preciso e mais lento):
+   ```powershell
+   ollama pull qwen3-vl:4b-instruct
+   ollama pull qwen3-vl:8b-instruct
+   ```
+4. Para usar o Claude, instale o [Claude Code](https://claude.com/claude-code) e faça login.
+5. Dê dois cliques em `iniciar.bat`. Na primeira vez, ele cria o ambiente Python em
+   `%USERPROFILE%\.assistente_pdf\venv` e instala as dependências.
+
+O ícone **Σ** aparece na bandeja do sistema. Clique nele ou use `Ctrl+Shift+X`.
+
+## Atalhos
+
+| Ação | Atalho |
+|---|---|
+| Recortar um trecho da tela | `Ctrl+Shift+X` (configurável) |
+| Explicar o trecho | `Ctrl+E` |
+| Fechar o painel | `Esc` |
+| Tamanho da letra | `Ctrl +` / `Ctrl −` |
+
+## Configuração (`%USERPROFILE%\.assistente_pdf\config.json`)
+
+| Campo | Valores |
+|---|---|
+| `atalho` | `"ctrl+shift+x"`, `"alt+q"`, `"ctrl+shift+f1"`… |
+| `modo_ia` | `"auto"`, `"local"`, `"claude"` |
+| `modelo_local` | `"qwen3-vl:4b-instruct"` (rápido) ou `"qwen3-vl:8b-instruct"` (preciso) |
+| `claude_via` | `"cli"` (Claude Code, usa o seu plano) ou `"api"` (`ANTHROPIC_API_KEY`, cobrado por uso) |
+| `tema` | `"sistema"`, `"claro"`, `"escuro"` |
+| `tamanho_fonte` | 11 a 24 |
+
+## Arquitetura
+
+| Arquivo | Função |
+|---|---|
+| `app.py` | Bandeja, atalho, fluxo tradução → explicação, cancelamento de pedidos |
+| `painel.py` | Painel lateral flutuante (cartões de tradução, explicação e perguntas) |
+| `tema.py` | Paletas pastel claro/escuro e verificação de contraste WCAG |
+| `recorte.py` | Recorte de tela multi-monitor (estilo Ferramenta de Captura) |
+| `hotkey.py` | Atalho global do Windows (`RegisterHotKey`) |
+| `motores.py` | Motores Claude (CLI/API) e local (Ollama), e o roteador entre eles |
+| `ocr.py` | OCR do Windows, com RapidOCR como reserva, e detecção de fórmula |
+| `rag.py` | Índice BM25 do PDF anexado e montagem do contexto |
+| `prompts.py` | Prompts curtos (tradução e explicação) |
