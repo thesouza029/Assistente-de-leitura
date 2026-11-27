@@ -161,7 +161,8 @@ class Painel(QWidget):
         topo.addWidget(self.bt_tema)
         bt_fechar = QPushButton("×", objectName="fechar")
         bt_fechar.setToolTip("Fechar (Esc)")
-        bt_fechar.clicked.connect(self.hide)
+        self.ao_fechar = self.hide   # sem bandeja do sistema, o app troca por "sair"
+        bt_fechar.clicked.connect(lambda: self.ao_fechar())
         topo.addWidget(bt_fechar)
         cab.addLayout(topo)
         # status numa linha própria, com a largura toda; texto longo demais ganha "…" em vez de alargar o painel
@@ -471,6 +472,6 @@ class Painel(QWidget):
 
     def keyPressEvent(self, ev):
         if ev.key() == Qt.Key_Escape:
-            self.hide()
+            self.ao_fechar()
             return
         super().keyPressEvent(ev)

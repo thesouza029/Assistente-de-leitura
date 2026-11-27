@@ -256,7 +256,8 @@ class MotorClaude:
     def __init__(self, cfg: Config, rede: StatusRede):
         self.cfg = cfg
         self.rede = rede
-        self.exe = shutil.which("claude") or str(Path.home() / ".local" / "bin" / "claude.exe")
+        self.exe = shutil.which("claude") or str(
+            Path.home() / ".local" / "bin" / ("claude.exe" if os.name == "nt" else "claude"))
         self.pasta = Path(tempfile.gettempdir()) / "assistente_leitura"
         self.pasta.mkdir(exist_ok=True)
         self._reserva: subprocess.Popen | None = None

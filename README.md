@@ -75,6 +75,53 @@ Por que a IA local é rápida:
 
 O ícone **Σ** aparece na bandeja do sistema. Clique nele ou use `Ctrl+Shift+X`.
 
+## Instalação no Linux
+
+O `.bat` só funciona no Windows; no Linux, use o **`iniciar.sh`**.
+
+1. Instale o básico (Ubuntu, Mint, Debian):
+   ```bash
+   sudo apt install python3 python3-venv tesseract-ocr libxcb-cursor0
+   curl -fsSL https://ollama.com/install.sh | sh
+   ```
+   Fedora: `sudo dnf install python3 tesseract xcb-util-cursor` · Arch: `sudo pacman -S python tesseract tesseract-data-eng xcb-util-cursor`
+2. Baixe o projeto e abra:
+   ```bash
+   git clone https://github.com/thesouza029/Assistente-de-leitura.git
+   cd Assistente-de-leitura
+   ./iniciar.sh
+   ```
+   Na primeira vez ele cria o ambiente Python em `~/.assistente_pdf/venv` e instala as
+   dependências (alguns minutos). Ele avisa se faltar algo (Tesseract, Ollama, libxcb-cursor).
+3. No painel, escolha **IA local 4b (leve)**: o app oferece baixar o modelo.
+4. Para usar o Claude, instale o [Claude Code](https://claude.com/claude-code) e faça login.
+
+| Comando | O que faz |
+|---|---|
+| `./iniciar.sh` | Abre o app (se já estiver aberto, mostra o painel) |
+| `./iniciar.sh recortar` | Recorte de uma região da tela |
+| `./iniciar.sh texto` | Seleção de texto com o mouse |
+| `./iniciar.sh sair` | Fecha o app e tira o modelo local da memória |
+
+**Atalhos de teclado no Linux.** Descubra o tipo de sessão com `echo $XDG_SESSION_TYPE`:
+- **x11** (Mint, Ubuntu na sessão "Xorg"): `Ctrl+Shift+X` e `Ctrl+Shift+L` funcionam direto.
+- **wayland** (Ubuntu e Fedora, por padrão): o Wayland não deixa um app criar atalhos globais.
+  Crie atalhos do sistema que rodem o `iniciar.sh` (use o caminho completo):
+  - GNOME: Configurações → Teclado → Atalhos de teclado → Atalhos personalizados → `+`
+  - KDE: Configurações do sistema → Atalhos → Adicionar novo → Comando
+  - Ex.: nome "Explicador recorte", comando `/home/você/Assistente-de-leitura/iniciar.sh recortar`,
+    atalho `Ctrl+Shift+X`; e outro com `iniciar.sh texto` em `Ctrl+Shift+L`.
+
+  No Wayland, o app pede a foto da tela ao sistema (portal). Na primeira vez, o sistema pergunta
+  se o app pode capturar a tela: permita. Se não funcionar, instale o `grim` (Sway/Hyprland) ou o
+  `gnome-screenshot`, ou entre na sessão "Xorg" na tela de login.
+
+**Diferenças no Linux:**
+- OCR: usa o **Tesseract** (rápido e bom em inglês). Sem ele, o app usa um OCR reserva bem mais lento.
+- Bandeja: no GNOME, o ícone Σ precisa da extensão "AppIndicator" (o Ubuntu já vem com ela). Sem
+  bandeja, o `×` do painel fecha o app.
+- Se algo não abrir, veja o log em `~/.assistente_pdf/app.log`.
+
 ## Funciona sem internet?
 
 Sim, no modo **Só local** (ou no **Automático**, quando a internet cai). A IA local (Ollama), o
@@ -144,8 +191,10 @@ estar rodando para a IA local funcionar.
 | `painel.py` | Painel lateral flutuante (cartões de tradução, explicação e perguntas) |
 | `tema.py` | Paletas pastel claro/escuro e verificação de contraste WCAG |
 | `recorte.py` | Seleção na tela multi-monitor: recorte de região e seleção de texto palavra por palavra (OCR) |
-| `hotkey.py` | Atalho global do Windows (`RegisterHotKey`) |
+| `captura.py` | Foto da tela: Qt no Windows/X11; portal do sistema (ou grim/gnome-screenshot) no Wayland |
+| `hotkey.py` | Atalho global: `RegisterHotKey` no Windows, `XGrabKey` no Linux com X11 |
+| `iniciar.bat` / `iniciar.sh` | Abrem o app no Windows / no Linux (e mandam comandos para a cópia aberta) |
 | `motores.py` | Motores Claude (CLI/API) e local (Ollama), e o roteador entre eles |
-| `ocr.py` | OCR do Windows (RapidOCR de reserva): leitura do recorte, linhas e palavras com posição, e releitura ampliada do texto selecionado, e detecção de fórmula |
+| `ocr.py` | OCR do Windows, Tesseract no Linux (RapidOCR de reserva): leitura do recorte, linhas e palavras com posição, e releitura ampliada do texto selecionado, e detecção de fórmula |
 | `rag.py` | Índice BM25 do PDF anexado e montagem do contexto |
 | `prompts.py` | Prompts curtos (tradução e explicação) |

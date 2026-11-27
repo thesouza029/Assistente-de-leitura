@@ -19,6 +19,7 @@ from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QObject, QPoint, QRec
 from PySide6.QtGui import QColor, QCursor, QFont, QGuiApplication, QImage, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import QWidget
 
+import captura
 import ocr
 
 ESCALA_OCR = 1.5   # ampliar a tela antes do OCR: letra pequena (11 px) passa de 5/6 para 6/6 linhas certas
@@ -313,6 +314,7 @@ class Recortador(QObject):
     # imagem, QScreen onde foi feito, SelecaoTexto (modo linha) ou None (recorte de região)
     recortado = Signal(QPixmap, object, object)
     cancelado = Signal()
+    falhou = Signal(str)   # não deu para fotografar a tela (ex.: Wayland sem portal)
 
     def __init__(self):
         super().__init__()
@@ -325,8 +327,14 @@ class Recortador(QObject):
     def iniciar(self, paleta: dict, modo: str = "regiao") -> None:
         if self._janelas:
             return
-        for screen in QGuiApplication.screens():
-            foto = screen.grabWindow(0)
+        telas = QGuiApplication.screens()
+        try:
+            todas = captura.fotos(telas)
+        except Exception as e:  # noqa: BLE001
+            self.falhou.emit(str(e))
+            return
+        for screen in telas:
+            foto = todas[screen]
             w = _TelaCongelada(self, screen, foto, paleta, modo)
             self._janelas.append(w)
             w.show()
