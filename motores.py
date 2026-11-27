@@ -8,7 +8,8 @@ Cada motor sabe fazer três coisas na mesma conversa:
 - MotorClaude: Claude Code (`claude -p`) no seu plano. Um processo fica sempre
   pré-aquecido, então o recorte é enviado na hora.
 - MotorClaudeAPI: SDK oficial `anthropic` (só se `claude_via = "api"`).
-- MotorLocal: Ollama na RX 6600, offline. O modelo fica carregado na placa.
+- MotorLocal: Ollama na RX 6600, offline. O modelo fica carregado na placa enquanto
+  o app está aberto, e sai da memória quando o app fecha.
   Texto comum vai via OCR (rápido); fórmula/gráfico vai como imagem.
 """
 from __future__ import annotations
@@ -73,6 +74,13 @@ def _conteudo(png: bytes, lido, contexto: str | None, b64):
 
 
 # ------------------------------------------------------------ IA local
+# Por quanto tempo o Ollama mantém o modelo na memória sem receber pedidos. Enquanto o
+# app está aberto, ele renova esse prazo a cada 2 min (manter_vivo), então o modelo nunca
+# sai da placa. Se o app fechar de qualquer outro jeito (travou, Gerenciador de Tarefas),
+# o Ollama libera a memória sozinho e o llama-server.exe fecha em até 5 min.
+MANTER_CARREGADO = "5m"
+
+
 class MotorLocal:
     nome = "IA local"
 
@@ -106,7 +114,7 @@ class MotorLocal:
         """Carrega o modelo na placa e já deixa o prompt de sistema no cache."""
         try:
             self._post({
-                "model": self.cfg.modelo_local, "stream": False, "keep_alive": -1,
+                "model": self.cfg.modelo_local, "stream": False, "keep_alive": MANTER_CARREGADO,
                 "messages": [{"role": "system", "content": prompts.SYSTEM}, {"role": "user", "content": "ok"}],
                 "options": self._opcoes(1, 0),
             }, False)
@@ -117,7 +125,24 @@ class MotorLocal:
         except Exception:
             pass
 
+    def manter_vivo(self) -> None:
+        """Renova o prazo do modelo na memória, só se ele já estiver carregado (não carrega à toa).
+
+        Manda as mesmas opções (num_ctx) dos pedidos normais: opções diferentes fariam o
+        Ollama recarregar o modelo.
+        """
+        try:
+            ps = requests.get(f"{self.cfg.ollama_url}/api/ps", timeout=2).json().get("models") or []
+            if any(self.cfg.modelo_local in (m.get("name"), m.get("model")) for m in ps):
+                requests.post(f"{self.cfg.ollama_url}/api/chat",
+                              json={"model": self.cfg.modelo_local, "messages": [],
+                                    "keep_alive": MANTER_CARREGADO, "options": self._opcoes(1, 0)},
+                              timeout=5)
+        except Exception:
+            pass
+
     def descarregar(self, modelo: str | None = None) -> None:
+        """Tira o modelo da memória na hora (o llama-server.exe fecha)."""
         try:
             requests.post(f"{self.cfg.ollama_url}/api/chat",
                           json={"model": modelo or self.cfg.modelo_local, "messages": [], "keep_alive": 0},
@@ -130,7 +155,7 @@ class MotorLocal:
             "model": self.cfg.modelo_local,
             "messages": [{"role": "system", "content": prompts.SYSTEM}] + self.conversa,
             "stream": True,
-            "keep_alive": -1,
+            "keep_alive": MANTER_CARREGADO,
             "options": self._opcoes(num_predict, temperatura),
         }
         r = self._post(body, True)

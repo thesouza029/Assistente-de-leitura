@@ -139,6 +139,12 @@ class App(QObject):
                                   f"{self.cfg.atalho_linha.title()}: selecionar texto",
                                   QSystemTrayIcon.Information, 4000)
         self._rodar(lambda s, parar: self.rot.aquecer())   # deixa os motores prontos
+        # Renova o prazo do modelo local enquanto o app está aberto. Fechou (de qualquer
+        # jeito), parou de renovar: o Ollama libera a memória sozinho (motores.MANTER_CARREGADO).
+        self._vivo = QTimer(self, interval=120_000, timeout=self._manter_local_vivo)
+        self._vivo.start()
+        self._encerrado = False
+        qapp.aboutToQuit.connect(self._encerrar)
         if self.cfg.pdf_contexto and Path(self.cfg.pdf_contexto).exists():
             self._carregar_indice(self.cfg.pdf_contexto)
 
@@ -422,13 +428,25 @@ class App(QObject):
         t.s.erro.connect(fim)
         self.pool.start(t)
 
-    def sair(self):
+    def _manter_local_vivo(self):
+        if self.cfg.modo_ia != "claude":
+            self._rodar(lambda s, parar: self.rot.local.manter_vivo())
+
+    def _encerrar(self):
+        """Libera atalhos, fecha o Claude e tira o modelo local da memória (uma vez só)."""
+        if self._encerrado:
+            return
+        self._encerrado = True
+        self._vivo.stop()
         if self._atual:
             self._atual.parar.set()
         self.atalho.liberar()
         self.atalho_linha.liberar()
         self.rot.encerrar()
         self.tray.hide()
+
+    def sair(self):
+        self._encerrar()
         self.qapp.quit()
 
 

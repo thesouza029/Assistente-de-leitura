@@ -70,6 +70,27 @@ Por que a IA local é rápida:
 
 O ícone **Σ** aparece na bandeja do sistema. Clique nele ou use `Ctrl+Shift+X`.
 
+## Funciona sem internet?
+
+Sim, no modo **Só local** (ou no **Automático**, quando a internet cai). A IA local (Ollama), o
+OCR do Windows e a busca no PDF anexado rodam todos no seu computador. Só o Claude precisa de
+internet.
+
+## Memória: o modelo local sai quando o app fecha
+
+Enquanto o app está aberto, o modelo fica carregado (processo `llama-server.exe` do Ollama) para
+responder na hora.
+- **Sair** (clique direito no ícone Σ da bandeja → Sair): o modelo é descarregado e o
+  `llama-server.exe` fecha em ~1 s.
+- **Fechar o painel** (`×` ou `Esc`) **só esconde** o painel: o app continua na bandeja, pronto
+  para o atalho, e o modelo continua carregado.
+- Se o app fechar de outro jeito (travou, Gerenciador de Tarefas), o Ollama libera a memória
+  sozinho em até 5 min, porque o app parou de renovar o prazo do modelo.
+
+Para liberar na hora pelo terminal: `ollama stop qwen3-vl:8b-instruct` (ou o modelo que estiver
+em uso; `ollama ps` mostra qual). O `ollama.exe` que continua aberto usa só ~30 MB e precisa
+estar rodando para a IA local funcionar.
+
 ## Atalhos
 
 | Ação | Atalho |
