@@ -6,6 +6,8 @@ Opcional: anexe o PDF do livro para respostas com o contexto dele (RAG).
 """
 from __future__ import annotations
 
+import getpass
+import subprocess
 import sys
 import threading
 import time
@@ -13,8 +15,9 @@ import traceback
 from pathlib import Path
 
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QLockFile, QObject, QRunnable, Qt, QThreadPool, QTimer, Signal
-from PySide6.QtGui import QAction, QActionGroup, QColor, QFont, QGuiApplication, QIcon, QPainter, QPixmap
-from PySide6.QtWidgets import QApplication, QFileDialog, QMenu, QSystemTrayIcon
+from PySide6.QtGui import QAction, QActionGroup, QColor, QCursor, QFont, QGuiApplication, QIcon, QPainter, QPixmap
+from PySide6.QtNetwork import QLocalServer, QLocalSocket
+from PySide6.QtWidgets import QApplication, QFileDialog, QMenu, QMessageBox, QSystemTrayIcon
 
 import ocr
 import tema
@@ -24,6 +27,8 @@ from motores import MotorErro, Roteador
 from painel import MODOS, Painel
 from rag import IndicePDF
 from recorte import Recortador
+
+NOME_SERVIDOR = f"assistente_leitura_{getpass.getuser()}"   # canal para "mostre o painel"
 
 MODELOS_LOCAIS = [("qwen3-vl:4b-instruct", "Rápida (4b)"),
                   ("qwen3-vl:8b-instruct", "Precisa (8b)")]
@@ -137,6 +142,25 @@ class App(QObject):
         if self.cfg.pdf_contexto and Path(self.cfg.pdf_contexto).exists():
             self._carregar_indice(self.cfg.pdf_contexto)
 
+        # abrir o app de novo (iniciar.bat) mostra o painel desta cópia
+        QLocalServer.removeServer(NOME_SERVIDOR)
+        self.servidor = QLocalServer(self)
+        self.servidor.newConnection.connect(self._nova_conexao)
+        self.servidor.listen(NOME_SERVIDOR)
+        self.mostrar_painel()   # ao abrir, o painel aparece (não fica só escondido na bandeja)
+
+    def mostrar_painel(self, *_):
+        if not self.painel.isVisible():
+            self.painel.encaixar(QGuiApplication.screenAt(QCursor.pos()) or self.qapp.primaryScreen())
+        self.painel.show()
+        self.painel.raise_()
+        self.painel.activateWindow()
+
+    def _nova_conexao(self):
+        con = self.servidor.nextPendingConnection()
+        con.readyRead.connect(lambda: (con.readAll(), self.mostrar_painel()))
+        con.disconnected.connect(con.deleteLater)
+
     # -------------------------------------------------------------- aparência
     def _escuro(self) -> bool:
         if self.cfg.tema == "escuro":
@@ -168,7 +192,7 @@ class App(QObject):
         menu.addAction(QAction(f"✂  Recortar trecho   {self.cfg.atalho.title()}", menu, triggered=self.recortar))
         menu.addAction(QAction(f"☰  Selecionar linha   {self.cfg.atalho_linha.title()}", menu,
                                triggered=self.recortar_linha))
-        menu.addAction(QAction("Mostrar painel", menu, triggered=self.painel.show))
+        menu.addAction(QAction("Mostrar painel", menu, triggered=self.mostrar_painel))
         menu.addAction(QAction("📎  Anexar PDF do livro…", menu, triggered=self.anexar_pdf))
         menu.addSeparator()
         grupo = QActionGroup(menu)
@@ -408,14 +432,47 @@ class App(QObject):
         self.qapp.quit()
 
 
+def _pedir_para_mostrar() -> bool:
+    """Se já houver uma cópia aberta, pede para ela mostrar o painel."""
+    s = QLocalSocket()
+    s.connectToServer(NOME_SERVIDOR)
+    if not s.waitForConnected(800):
+        return False
+    s.write(b"mostrar")
+    s.flush()
+    s.waitForBytesWritten(800)
+    s.disconnectFromServer()
+    return True
+
+
+def _fechar_processo(pid: int) -> None:
+    subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True,
+                   creationflags=subprocess.CREATE_NO_WINDOW)
+
+
 def main():
     qapp = QApplication(sys.argv)
     qapp.setQuitOnLastWindowClosed(False)
     APP_DIR.mkdir(parents=True, exist_ok=True)
     trava = QLockFile(str(APP_DIR / "app.lock"))
     if not trava.tryLock(100):
-        print("O Explicador já está aberto (veja o ícone Σ na bandeja).")
-        return
+        if _pedir_para_mostrar():
+            return   # a cópia aberta mostrou o painel dela
+        # cópia antiga (sem esse recurso) ou travada: oferece fechar e abrir esta
+        _ok, pid, _host, _nome = trava.getLockInfo()
+        resp = QMessageBox.question(
+            None, "Explicador",
+            "Já existe outra cópia do Explicador aberta, mas ela não respondeu "
+            "(provavelmente uma versão antiga).\n\nFechar a cópia antiga e abrir esta?",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)
+        if resp != QMessageBox.Yes or not pid:
+            return
+        _fechar_processo(pid)
+        trava.removeStaleLockFile()
+        if not trava.tryLock(3000):
+            QMessageBox.warning(None, "Explicador", "Não consegui fechar a cópia antiga. "
+                                "Feche-a pelo Gerenciador de Tarefas (pythonw.exe) e tente de novo.")
+            return
     app = App(qapp)  # noqa: F841
     sys.exit(qapp.exec())
 
