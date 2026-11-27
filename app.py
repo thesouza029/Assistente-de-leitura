@@ -136,7 +136,7 @@ class App(QObject):
         else:
             self.tray.showMessage("Explicador pronto",
                                   f"{self.cfg.atalho.title()}: recortar um trecho  ·  "
-                                  f"{self.cfg.atalho_linha.title()}: selecionar linha",
+                                  f"{self.cfg.atalho_linha.title()}: selecionar texto",
                                   QSystemTrayIcon.Information, 4000)
         self._rodar(lambda s, parar: self.rot.aquecer())   # deixa os motores prontos
         if self.cfg.pdf_contexto and Path(self.cfg.pdf_contexto).exists():
@@ -189,11 +189,11 @@ class App(QObject):
         self.tray = QSystemTrayIcon(icone(), self.qapp)
         self.tray.setToolTip(f"Explicador — {self.cfg.atalho.title()} para recortar")
         menu = QMenu()
-        menu.addAction(QAction(f"✂  Recortar trecho   {self.cfg.atalho.title()}", menu, triggered=self.recortar))
-        menu.addAction(QAction(f"☰  Selecionar linha   {self.cfg.atalho_linha.title()}", menu,
+        menu.addAction(QAction(f"Recortar trecho   {self.cfg.atalho.title()}", menu, triggered=self.recortar))
+        menu.addAction(QAction(f"Selecionar texto   {self.cfg.atalho_linha.title()}", menu,
                                triggered=self.recortar_linha))
         menu.addAction(QAction("Mostrar painel", menu, triggered=self.mostrar_painel))
-        menu.addAction(QAction("📎  Anexar PDF do livro…", menu, triggered=self.anexar_pdf))
+        menu.addAction(QAction("Anexar PDF do livro…", menu, triggered=self.anexar_pdf))
         menu.addSeparator()
         grupo = QActionGroup(menu)
         self._acoes_modo = {}
@@ -316,7 +316,7 @@ class App(QObject):
         self._req += 1
         return self._req
 
-    def ao_recortar(self, img: QPixmap, screen, texto: str | None = None):
+    def ao_recortar(self, img: QPixmap, screen, selecao=None):
         rid = self._novo_pedido()
         self.painel.novo(img, screen)
         png = png_bytes(img)
@@ -326,8 +326,8 @@ class App(QObject):
         indice = self.indice
 
         def fn(s: Sinais, parar):
-            # modo linha: relê só a linha escolhida, ampliada (mais preciso); recorte: lê agora
-            lido = ocr.ler_linha(png, texto) if texto is not None else ocr.ler(png)
+            # modo linha: relê só o texto selecionado, ampliado (mais preciso); recorte: lê agora
+            lido = ocr.ler_selecao(selecao.segmentos, selecao.texto) if selecao is not None else ocr.ler(png)
             ctx_texto = None
             if usar_rag:
                 s.info.emit("buscando no PDF…")
@@ -354,11 +354,11 @@ class App(QObject):
 
         def on_contexto(ctx):
             if ctx is None:
-                self.painel.set_contexto("📘 Nada parecido encontrado no PDF anexado")
+                self.painel.set_contexto("Nada parecido encontrado no PDF anexado")
             else:
                 pags = ", ".join(str(p) for p in ctx.paginas)
-                self.painel.set_contexto(f"📘 Contexto do PDF: pág. {ctx.pagina_provavel} (também {pags})"
-                                         if len(ctx.paginas) > 1 else f"📘 Contexto do PDF: pág. {ctx.pagina_provavel}")
+                self.painel.set_contexto(f"Contexto do PDF: pág. {ctx.pagina_provavel} (também {pags})"
+                                         if len(ctx.paginas) > 1 else f"Contexto do PDF: pág. {ctx.pagina_provavel}")
 
         def on_feito(_):
             total = time.perf_counter() - t0

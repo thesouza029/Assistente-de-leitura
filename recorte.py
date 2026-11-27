@@ -1,9 +1,11 @@
 """Seleção na tela, em dois modos (uma janela por monitor, com a tela congelada):
 
 - "regiao": arraste um retângulo, como na Ferramenta de Captura do Windows.
-- "linha":  o OCR encontra as linhas de texto; a linha sob o mouse fica destacada.
-            Clique para pegar uma linha, ou arraste para pegar várias. Se você
-            arrastar fora de uma linha, vira seleção de região normal.
+- "linha":  funciona como selecionar texto com o mouse. O OCR encontra as
+            palavras da tela; clique com o botão esquerdo num ponto do texto e
+            arraste para a esquerda/direita (ou para outras linhas) para estender
+            a seleção, palavra por palavra. Um clique simples pega só a palavra.
+            Arrastar fora do texto vira seleção de região normal.
 
 Esc ou clique direito cancela.
 """
@@ -11,6 +13,7 @@ from __future__ import annotations
 
 import re
 import threading
+from dataclasses import dataclass
 
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QObject, QPoint, QRect, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QCursor, QFont, QGuiApplication, QImage, QPainter, QPainterPath, QPen, QPixmap
@@ -19,6 +22,20 @@ from PySide6.QtWidgets import QWidget
 import ocr
 
 ESCALA_OCR = 1.5   # ampliar a tela antes do OCR: letra pequena (11 px) passa de 5/6 para 6/6 linhas certas
+
+
+@dataclass
+class SelecaoTexto:
+    """Resultado do modo linha: texto lido + um recorte por linha (para reler com mais precisão)."""
+    texto: str
+    segmentos: list[bytes]
+
+
+@dataclass
+class _LinhaTela:
+    texto: str
+    caixa: QRect
+    palavras: list[tuple[str, QRect]]
 
 
 def _cor(css: str, alfa: int | None = None) -> QColor:
@@ -33,8 +50,16 @@ def _cor(css: str, alfa: int | None = None) -> QColor:
 
 
 def _juntar(linhas: list[str]) -> str:
-    texto = " ".join(t.strip() for t in linhas)
+    texto = " ".join(t.strip() for t in linhas if t.strip())
     return re.sub(r"(\w)- (\w)", r"\1\2", texto)   # junta palavras hifenizadas na quebra de linha
+
+
+def _png(pm: QPixmap) -> bytes:
+    ba = QByteArray()
+    buf = QBuffer(ba)
+    buf.open(QIODevice.WriteOnly)
+    pm.save(buf, "PNG")
+    return bytes(ba)
 
 
 class _Emissor(QObject):
@@ -51,12 +76,12 @@ class _TelaCongelada(QWidget):
         self.modo = modo
         self.ini: QPoint | None = None          # seleção de região
         self.fim: QPoint | None = None
-        self.linhas: list[tuple[str, QRect]] | None = None   # None = OCR ainda lendo
-        self.hover = -1
-        self.sel_ini: int | None = None
-        self.sel_fim: int | None = None
+        self.linhas: list[_LinhaTela] | None = None   # None = OCR ainda lendo
+        self.hover: tuple[int, int] | None = None     # (linha, palavra) sob o mouse
+        self.ancora: tuple[int, int] | None = None    # onde o clique começou
+        self.foco: tuple[int, int] | None = None      # até onde o arraste chegou
         self.setAttribute(Qt.WA_DeleteOnClose)
-        self.setCursor(Qt.IBeamCursor if modo == "linha" else Qt.CrossCursor)
+        self.setCursor(Qt.CrossCursor)
         self.setGeometry(screen.geometry())
         self.setMouseTracking(True)
         if modo == "linha":
@@ -70,6 +95,9 @@ class _TelaCongelada(QWidget):
         emissor.linhas_prontas.connect(self._receber_linhas)
         self._emissor = emissor                 # mantém vivo até a thread terminar
 
+        def q(c) -> QRect:
+            return QRect(int(c[0] / dpr), int(c[1] / dpr), max(1, int(c[2] / dpr)), max(1, int(c[3] / dpr)))
+
         def trabalho():
             try:
                 escala = ESCALA_OCR
@@ -82,10 +110,8 @@ class _TelaCongelada(QWidget):
                 buf = QBuffer(ba)
                 buf.open(QIODevice.WriteOnly)
                 grande.save(buf, "PNG")
-                achadas = ocr.linhas(bytes(ba), escala)
-                res = [(l.texto, QRect(int(l.caixa[0] / dpr), int(l.caixa[1] / dpr),
-                                       max(1, int(l.caixa[2] / dpr)), max(1, int(l.caixa[3] / dpr))))
-                       for l in achadas if l.texto.strip()]
+                res = [_LinhaTela(l.texto, q(l.caixa), [(pw.texto, q(pw.caixa)) for pw in l.palavras])
+                       for l in ocr.linhas(bytes(ba), escala) if l.texto.strip() and l.palavras]
             except Exception:  # noqa: BLE001
                 res = []
             emissor.linhas_prontas.emit(res)
@@ -94,22 +120,57 @@ class _TelaCongelada(QWidget):
 
     def _receber_linhas(self, linhas) -> None:
         self.linhas = linhas
-        self.hover = self._linha_em(self.mapFromGlobal(QCursor.pos()))
+        self._atualizar_hover(self.mapFromGlobal(QCursor.pos()))
         self.update()
 
-    def _linha_em(self, pt: QPoint) -> int:
+    def _linha_em(self, pt: QPoint, permitir_fora: bool = False) -> int:
         if not self.linhas:
             return -1
-        for i, (_t, r) in enumerate(self.linhas):
-            if r.adjusted(-6, -4, 6, 4).contains(pt):
+        for i, l in enumerate(self.linhas):
+            if l.caixa.adjusted(-6, -4, 6, 4).contains(pt):
                 return i
-        return -1
+        if not permitir_fora:
+            return -1
+        # arrastando entre/fora das linhas: usa a linha mais próxima na vertical
+        return min(range(len(self.linhas)), key=lambda i: abs(self.linhas[i].caixa.center().y() - pt.y()))
 
-    def _faixa(self) -> list[int]:
-        if self.sel_ini is None:
-            return [self.hover] if self.hover >= 0 else []
-        a, b = sorted((self.sel_ini, self.sel_fim if self.sel_fim is not None else self.sel_ini))
-        return list(range(a, b + 1))
+    def _pos_em(self, pt: QPoint, permitir_fora: bool = False) -> tuple[int, int] | None:
+        i = self._linha_em(pt, permitir_fora)
+        if i < 0:
+            return None
+        palavras = self.linhas[i].palavras
+        for j, (_t, r) in enumerate(palavras):
+            if r.left() - 3 <= pt.x() <= r.right() + 3:
+                return i, j
+        # entre palavras ou além das pontas: a palavra mais próxima na horizontal
+        j = min(range(len(palavras)), key=lambda k: min(abs(palavras[k][1].left() - pt.x()),
+                                                        abs(palavras[k][1].right() - pt.x())))
+        return i, j
+
+    def _selecionadas(self) -> list[tuple[int, list[int]]]:
+        """[(linha, [índices das palavras])] do ponto inicial ao final, como num editor de texto."""
+        if self.ancora is None:
+            return []
+        a, b = sorted((self.ancora, self.foco or self.ancora))
+        out = []
+        for li in range(a[0], b[0] + 1):
+            n = len(self.linhas[li].palavras)
+            ini = a[1] if li == a[0] else 0
+            fim = b[1] if li == b[0] else n - 1
+            out.append((li, list(range(ini, fim + 1))))
+        return out
+
+    def _atualizar_hover(self, pt: QPoint) -> None:
+        self.hover = self._pos_em(pt) if self.linhas else None
+        sobre_texto = self.hover is not None or self.ancora is not None
+        self.setCursor(Qt.IBeamCursor if sobre_texto else Qt.CrossCursor)
+
+    @staticmethod
+    def _uniao(rects: list[QRect]) -> QRect:
+        u = QRect(rects[0])
+        for r in rects[1:]:
+            u = u.united(r)
+        return u
 
     # ------------------------------------------------------------ desenho
     def _ret(self) -> QRect:
@@ -144,27 +205,36 @@ class _TelaCongelada(QWidget):
             p.drawRoundedRect(QRectF(r), 6, 6)
             return
 
-        if self.modo == "linha":
-            if self.linhas is None:
-                self._comprimido(p, "Lendo as linhas da tela…")
-                return
-            if not self.linhas:
-                self._comprimido(p, "Nenhuma linha de texto encontrada  ·  arraste para recortar  ·  Esc cancela")
-                return
-            # todas as linhas com um contorno discreto: mostra o que dá para selecionar
-            p.setBrush(Qt.NoBrush)
-            p.setPen(QPen(_cor(self.p["primario"], 110), 1))
-            for _t, lr in self.linhas:
-                revelar(lr.adjusted(-3, -2, 3, 2))
-                p.drawRoundedRect(QRectF(lr.adjusted(-3, -2, 3, 2)), 4, 4)
-            # linha(s) em destaque
-            p.setPen(QPen(QColor(self.p["foco"]), 2.5))
-            p.setBrush(_cor(self.p["primario"], 110))
-            for i in self._faixa():
-                p.drawRoundedRect(QRectF(self.linhas[i][1].adjusted(-5, -3, 5, 3)), 6, 6)
-            self._comprimido(p, "Clique numa linha  ·  arraste para várias  ·  Esc cancela")
-        else:
+        if self.modo != "linha":
             self._comprimido(p, "Arraste para selecionar o trecho   ·   Esc cancela")
+            return
+        if self.linhas is None:
+            self._comprimido(p, "Lendo o texto da tela…")
+            return
+        if not self.linhas:
+            self._comprimido(p, "Nenhum texto encontrado  ·  arraste para recortar  ·  Esc cancela")
+            return
+
+        # o texto da tela fica aceso (mostra o que dá para selecionar)
+        for l in self.linhas:
+            revelar(l.caixa.adjusted(-3, -2, 3, 2))
+
+        # seleção, como o destaque de texto de um editor
+        p.setPen(Qt.NoPen)
+        p.setBrush(_cor(self.p["foco"], 125))
+        for li, idx in self._selecionadas():
+            if idx:
+                u = self._uniao([self.linhas[li].palavras[j][1] for j in idx])
+                p.drawRoundedRect(QRectF(u.adjusted(-3, -2, 3, 2)), 4, 4)
+
+        # palavra sob o mouse (antes de clicar)
+        if self.ancora is None and self.hover is not None:
+            li, j = self.hover
+            p.setBrush(Qt.NoBrush)
+            p.setPen(QPen(QColor(self.p["foco"]), 1.5))
+            p.drawRoundedRect(QRectF(self.linhas[li].palavras[j][1].adjusted(-3, -2, 3, 2)), 4, 4)
+
+        self._comprimido(p, "Clique e arraste sobre o texto  ·  clique numa palavra traduz só ela  ·  Esc cancela")
 
     # ------------------------------------------------------------ mouse
     def mousePressEvent(self, ev):
@@ -175,12 +245,12 @@ class _TelaCongelada(QWidget):
             return
         pos = ev.position().toPoint()
         if self.modo == "linha" and self.linhas:
-            i = self._linha_em(pos)
-            if i >= 0:
-                self.sel_ini = self.sel_fim = i
+            alvo = self._pos_em(pos)
+            if alvo is not None:
+                self.ancora = self.foco = alvo
                 self.update()
                 return
-        self.ini = self.fim = pos   # fora de uma linha: seleção de região
+        self.ini = self.fim = pos   # fora do texto: seleção de região
         self.update()
 
     def mouseMoveEvent(self, ev):
@@ -190,29 +260,39 @@ class _TelaCongelada(QWidget):
             self.update()
             return
         if self.modo == "linha" and self.linhas:
-            i = self._linha_em(pos)
-            if self.sel_ini is not None:
-                if i >= 0:
-                    self.sel_fim = i
+            if self.ancora is not None:
+                novo = self._pos_em(pos, permitir_fora=True)
+                if novo is not None and novo != self.foco:
+                    self.foco = novo
+                    self.update()
             else:
-                self.hover = i
-            self.update()
+                antes = self.hover
+                self._atualizar_hover(pos)
+                if self.hover != antes:
+                    self.update()
 
     def mouseReleaseEvent(self, ev):
         if ev.button() != Qt.LeftButton:
             return
         dpr = self.foto.devicePixelRatio()
-        if self.sel_ini is not None and self.linhas:
-            faixa = self._faixa()
-            textos = [self.linhas[i][0] for i in faixa]
-            uniao = self.linhas[faixa[0]][1]
-            for i in faixa[1:]:
-                uniao = uniao.united(self.linhas[i][1])
-            uniao = uniao.adjusted(-6, -4, 6, 4).intersected(self.rect())
-            img = self.foto.copy(QRect(int(uniao.x() * dpr), int(uniao.y() * dpr),
-                                       int(uniao.width() * dpr), int(uniao.height() * dpr)))
-            img.setDevicePixelRatio(1.0)
-            self.dono.concluir(img, self.tela, _juntar(textos))
+
+        def recortar(r: QRect) -> QPixmap:
+            r = r.intersected(self.rect())
+            pm = self.foto.copy(QRect(int(r.x() * dpr), int(r.y() * dpr), int(r.width() * dpr), int(r.height() * dpr)))
+            pm.setDevicePixelRatio(1.0)
+            return pm
+
+        if self.ancora is not None and self.linhas:
+            sel = self._selecionadas()
+            textos, segmentos, caixas = [], [], []
+            for li, idx in sel:
+                palavras = self.linhas[li].palavras
+                textos.append(" ".join(palavras[j][0] for j in idx))
+                caixa = self._uniao([palavras[j][1] for j in idx]).adjusted(-4, -3, 4, 3)
+                caixas.append(caixa)
+                segmentos.append(_png(recortar(caixa)))
+            miniatura = recortar(self._uniao(caixas))
+            self.dono.concluir(miniatura, self.tela, SelecaoTexto(_juntar(textos), segmentos))
             return
         if not self.ini:
             return
@@ -222,10 +302,7 @@ class _TelaCongelada(QWidget):
             self.ini = self.fim = None
             self.update()
             return
-        recorte = self.foto.copy(QRect(int(r.x() * dpr), int(r.y() * dpr),
-                                       int(r.width() * dpr), int(r.height() * dpr)))
-        recorte.setDevicePixelRatio(1.0)
-        self.dono.concluir(recorte, self.tela, None)
+        self.dono.concluir(recortar(r), self.tela, None)
 
     def keyPressEvent(self, ev):
         if ev.key() == Qt.Key_Escape:
@@ -233,7 +310,7 @@ class _TelaCongelada(QWidget):
 
 
 class Recortador(QObject):
-    # imagem, QScreen onde foi feito, texto (str no modo linha; None no recorte de região)
+    # imagem, QScreen onde foi feito, SelecaoTexto (modo linha) ou None (recorte de região)
     recortado = Signal(QPixmap, object, object)
     cancelado = Signal()
 
@@ -266,9 +343,9 @@ class Recortador(QObject):
             w.close()
         self._janelas = []
 
-    def concluir(self, img: QPixmap, screen, texto: str | None) -> None:
+    def concluir(self, img: QPixmap, screen, selecao: SelecaoTexto | None) -> None:
         self._fechar()
-        self.recortado.emit(img, screen, texto)
+        self.recortado.emit(img, screen, selecao)
 
     def cancelar(self) -> None:
         self._fechar()

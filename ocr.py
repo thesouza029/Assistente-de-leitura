@@ -26,10 +26,40 @@ class ResultadoOCR:
     origem: str = "recorte"   # "recorte" (print de região) ou "linha" (modo linha)
 
 
+Caixa = tuple[int, int, int, int]   # x, y, largura, altura (pixels da imagem)
+
+
+@dataclass
+class Palavra:
+    texto: str
+    caixa: Caixa
+
+
 @dataclass
 class Linha:
     texto: str
-    caixa: tuple[int, int, int, int]   # x, y, largura, altura (pixels da imagem)
+    caixa: Caixa
+    palavras: list[Palavra]
+
+
+def _escalar(c: Caixa, escala: float) -> Caixa:
+    return tuple(int(v / escala) for v in c)
+
+
+def _palavras_estimadas(texto: str, caixa: Caixa) -> list[Palavra]:
+    """RapidOCR só dá a caixa da linha: divide a largura entre as palavras pelo nº de letras."""
+    x, y, w, h = caixa
+    partes = texto.split()
+    total = sum(len(p) for p in partes) + max(0, len(partes) - 1)
+    if not partes or total == 0:
+        return []
+    px = w / total
+    out, cursor = [], x
+    for p in partes:
+        largura = len(p) * px
+        out.append(Palavra(p, (int(cursor), y, max(1, int(largura)), h)))
+        cursor += largura + px
+    return out
 
 
 def analisar_texto(texto: str, origem: str = "linha") -> ResultadoOCR:
@@ -98,19 +128,21 @@ async def _linhas_windows(png: bytes) -> list[Linha]:
     res = await _win.recognize_async(bmp)
     linhas = []
     for linha in res.lines:
-        rs = [w.bounding_rect for w in linha.words]
-        if not rs:
+        palavras = [Palavra(w.text, (int(w.bounding_rect.x), int(w.bounding_rect.y),
+                                     int(w.bounding_rect.width), int(w.bounding_rect.height)))
+                    for w in linha.words]
+        if not palavras:
             continue
-        x0 = min(r.x for r in rs)
-        y0 = min(r.y for r in rs)
-        x1 = max(r.x + r.width for r in rs)
-        y1 = max(r.y + r.height for r in rs)
-        linhas.append(Linha(linha.text, (int(x0), int(y0), int(x1 - x0), int(y1 - y0))))
+        x0 = min(p.caixa[0] for p in palavras)
+        y0 = min(p.caixa[1] for p in palavras)
+        x1 = max(p.caixa[0] + p.caixa[2] for p in palavras)
+        y1 = max(p.caixa[1] + p.caixa[3] for p in palavras)
+        linhas.append(Linha(linha.text, (x0, y0, x1 - x0, y1 - y0), palavras))
     return linhas
 
 
 def linhas(png: bytes, escala: float = 1.0) -> list[Linha]:
-    """Todas as linhas de texto da imagem, com a caixa de cada uma (modo linha).
+    """Todas as linhas de texto da imagem, com a caixa de cada linha e de cada palavra.
 
     `escala` informa se a imagem foi ampliada antes do OCR (as caixas voltam no
     tamanho original).
@@ -124,19 +156,16 @@ def linhas(png: bytes, escala: float = 1.0) -> list[Linha]:
         for box, texto, _score in resultado or []:
             xs = [p[0] for p in box]
             ys = [p[1] for p in box]
-            achadas.append(Linha(texto, (int(min(xs)), int(min(ys)), int(max(xs) - min(xs)),
-                                         int(max(ys) - min(ys)))))
+            caixa = (int(min(xs)), int(min(ys)), int(max(xs) - min(xs)), int(max(ys) - min(ys)))
+            achadas.append(Linha(texto, caixa, _palavras_estimadas(texto, caixa)))
     if escala != 1.0:
-        achadas = [Linha(l.texto, tuple(int(v / escala) for v in l.caixa)) for l in achadas]
+        achadas = [Linha(l.texto, _escalar(l.caixa, escala),
+                         [Palavra(p.texto, _escalar(p.caixa, escala)) for p in l.palavras])
+                   for l in achadas]
     return achadas
 
 
-def ler_linha(png: bytes, texto_reserva: str = "") -> ResultadoOCR:
-    """Relê só a(s) linha(s) escolhida(s), ampliadas 2× em tons de cinza.
-
-    Medido com fonte serifada de 15 px (ClearType): o erro caiu de ~8% (OCR da
-    tela inteira) para 0–4%, em ~0,01 s. 3× ou 4× pioram.
-    """
+def _ampliar_cinza(png: bytes) -> bytes:
     from PySide6.QtCore import QBuffer, QByteArray, QIODevice, Qt
     from PySide6.QtGui import QImage
 
@@ -146,11 +175,27 @@ def ler_linha(png: bytes, texto_reserva: str = "") -> ResultadoOCR:
     buf = QBuffer(ba)
     buf.open(QIODevice.WriteOnly)
     img.save(buf, "PNG")
+    return bytes(ba)
+
+
+def ler_selecao(segmentos: list[bytes], texto_reserva: str = "") -> ResultadoOCR:
+    """Relê o texto selecionado no modo linha: um recorte por linha da seleção,
+    ampliado 2× em tons de cinza.
+
+    Medido com fonte serifada de 15 px (ClearType): o erro caiu de ~8% (OCR da
+    tela inteira) para 0–4%, em ~0,01 s por linha. 3× ou 4× pioram.
+    """
+    partes = []
     try:
-        texto = ler(bytes(ba)).texto.strip()
+        for seg in segmentos:
+            partes.append(ler(_ampliar_cinza(seg)).texto.strip())
     except Exception:  # noqa: BLE001
-        texto = ""
-    return analisar_texto(texto or texto_reserva, "linha")
+        partes = []
+    texto = re.sub(r"(\w)- (\w)", r"\1\2", " ".join(p for p in partes if p))
+    # se a releitura perder muito texto (ex.: uma palavra curta demais), fica com o OCR da tela
+    if not texto or len(texto) < 0.6 * len(texto_reserva):
+        texto = texto_reserva
+    return analisar_texto(texto, "linha")
 
 
 def ler(png: bytes) -> ResultadoOCR:

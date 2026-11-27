@@ -14,9 +14,11 @@ fórmulas e gráficos, porque o app tira uma "print" do que você selecionou.
 
 - **Dois jeitos de selecionar:**
   - **Recorte (`Ctrl+Shift+X`)**: arraste um retângulo, como um print. Serve para texto, fórmulas, gráficos e tabelas.
-  - **Linha (`Ctrl+Shift+L`)**: a tela congela, o OCR encontra as linhas de texto e a linha
-    sob o mouse fica destacada. **Clique** para traduzir aquela linha ou **arraste** para pegar várias.
-    Como já é texto, vai pelo modo rápido, sem imagem. Se você arrastar fora de uma linha, vira um recorte normal.
+  - **Texto (`Ctrl+Shift+L`)**: funciona como selecionar texto com o mouse. A tela congela e o
+    OCR encontra as palavras. Clique com o botão esquerdo num ponto do texto e **arraste para a
+    esquerda ou direita** (ou para outras linhas) para estender a seleção, palavra por palavra.
+    Um clique simples traduz só aquela palavra. Como já é texto, vai pelo modo rápido, sem imagem.
+    Se você arrastar fora do texto, vira um recorte normal.
 - **Tradução primeiro.** A primeira resposta é só a tradução, que é o mais rápido. A explicação
   (com o significado de cada símbolo, se houver fórmula) só é gerada quando você clica em
   **Explicar** (`Ctrl+E`). Também dá para fazer perguntas livres sobre o trecho.
@@ -25,11 +27,11 @@ fórmulas e gráficos, porque o app tira uma "print" do que você selecionou.
     para responder na hora.
   - **IA local, offline e grátis**: Ollama + `qwen3-vl` (lê texto e imagem).
   - No modo **Automático**, usa o Claude quando há internet e a IA local quando não há. Se um falhar, passa para o outro.
-- **RAG com o PDF do livro (opcional).** Anexe o PDF (📎 no painel) e o app pesquisa nele
+- **RAG com o PDF do livro (opcional).** Anexe o PDF (botão "Anexar PDF do livro" no painel) e o app pesquisa nele
   a cada recorte, para traduzir e explicar com o contexto e os termos do próprio livro. Mostra a
   página provável de onde veio o trecho. Demora um pouco mais.
 - **Visual moderno e acessível.** Cantos arredondados, tons pastel, temas claro, escuro ou igual
-  ao Windows (botão ◐/☀/☾). Todas as combinações de texto e fundo têm contraste nível **WCAG AAA (≥ 7:1)**;
+  ao Windows (botão Auto/Claro/Escuro no topo do painel). Todas as combinações de texto e fundo têm contraste nível **WCAG AAA (≥ 7:1)**;
   rode `python tema.py` para conferir. `Ctrl +` e `Ctrl −` mudam o tamanho da letra.
 
 ## Velocidade medida (RX 6600 8 GB, com o modelo já carregado)
@@ -39,7 +41,7 @@ fórmulas e gráficos, porque o app tira uma "print" do que você selecionou.
 | Traduzir texto | ~0,8 s | 1ª palavra ~1,5 s · total ~4 s |
 | Traduzir fórmula/gráfico (imagem) | ~7 s | ~5 s |
 | Traduzir com RAG (PDF anexado) | ~1,4 s | ~4,5 s |
-| Modo linha (clicar e traduzir 1–2 linhas) | ~1,5 s | ~4 s |
+| Seleção de texto (`Ctrl+Shift+L`, 1–2 linhas) | ~1,5 s | ~4 s |
 | Explicar (sob demanda) | ~3 s | ~5–7 s |
 
 Por que a IA local é rápida:
@@ -73,7 +75,7 @@ O ícone **Σ** aparece na bandeja do sistema. Clique nele ou use `Ctrl+Shift+X`
 | Ação | Atalho |
 |---|---|
 | Recortar um trecho da tela | `Ctrl+Shift+X` (configurável) |
-| Selecionar linha(s) de texto | `Ctrl+Shift+L` (configurável) |
+| Selecionar texto (como com o mouse) | `Ctrl+Shift+L` (configurável) |
 | Explicar o trecho | `Ctrl+E` |
 | Fechar o painel | `Esc` |
 | Tamanho da letra | `Ctrl +` / `Ctrl −` |
@@ -83,7 +85,7 @@ O ícone **Σ** aparece na bandeja do sistema. Clique nele ou use `Ctrl+Shift+X`
 | Campo | Valores |
 |---|---|
 | `atalho` | recorte: `"ctrl+shift+x"`, `"alt+q"`, `"ctrl+shift+f1"`… |
-| `atalho_linha` | modo linha: `"ctrl+shift+l"` (no Excel, este é o atalho de Filtro; troque se usar) |
+| `atalho_linha` | seleção de texto: `"ctrl+shift+l"` (no Excel, este é o atalho de Filtro; troque se usar) |
 | `modo_ia` | `"auto"`, `"local"`, `"claude"` |
 | `modelo_local` | `"qwen3-vl:4b-instruct"` (rápido) ou `"qwen3-vl:8b-instruct"` (preciso) |
 | `claude_via` | `"cli"` (Claude Code, usa o seu plano) ou `"api"` (`ANTHROPIC_API_KEY`, cobrado por uso) |
@@ -97,9 +99,9 @@ O ícone **Σ** aparece na bandeja do sistema. Clique nele ou use `Ctrl+Shift+X`
 | `app.py` | Bandeja, atalho, fluxo tradução → explicação, cancelamento de pedidos |
 | `painel.py` | Painel lateral flutuante (cartões de tradução, explicação e perguntas) |
 | `tema.py` | Paletas pastel claro/escuro e verificação de contraste WCAG |
-| `recorte.py` | Seleção na tela multi-monitor: recorte de região e modo linha (OCR destaca as linhas) |
+| `recorte.py` | Seleção na tela multi-monitor: recorte de região e seleção de texto palavra por palavra (OCR) |
 | `hotkey.py` | Atalho global do Windows (`RegisterHotKey`) |
 | `motores.py` | Motores Claude (CLI/API) e local (Ollama), e o roteador entre eles |
-| `ocr.py` | OCR do Windows (RapidOCR de reserva): leitura do recorte, linhas com posição e releitura ampliada da linha escolhida, e detecção de fórmula |
+| `ocr.py` | OCR do Windows (RapidOCR de reserva): leitura do recorte, linhas e palavras com posição, e releitura ampliada do texto selecionado, e detecção de fórmula |
 | `rag.py` | Índice BM25 do PDF anexado e montagem do contexto |
 | `prompts.py` | Prompts curtos (tradução e explicação) |

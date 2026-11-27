@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
 import tema
 
 MODOS = [("auto", "Automático"), ("local", "Só local"), ("claude", "Preferir Claude")]
-TEMAS = {"sistema": ("◐", "Tema: igual ao Windows"), "claro": ("☀", "Tema claro"), "escuro": ("☾", "Tema escuro")}
+TEMAS = {"sistema": ("Auto", "Tema: igual ao Windows"), "claro": ("Claro", "Tema claro"), "escuro": ("Escuro", "Tema escuro")}
 
 
 def _curto(atalho: str) -> str:
@@ -115,7 +115,7 @@ class Painel(QWidget):
         self._tema = tema_cfg
         self._atualizar_bt_tema()
         topo.addWidget(self.bt_tema)
-        bt_fechar = QPushButton("✕", objectName="icone")
+        bt_fechar = QPushButton("×", objectName="fechar")
         bt_fechar.setToolTip("Fechar (Esc)")
         bt_fechar.clicked.connect(self.hide)
         topo.addWidget(bt_fechar)
@@ -139,7 +139,7 @@ class Painel(QWidget):
         self.area.setWidget(conteudo)
         lay.addWidget(self.area, 1)
         self.vazio = QLabel(f"<b>{atalho.title()}</b>: recorte um trecho da tela<br>"
-                            f"<b>{atalho_linha.title()}</b>: clique numa linha de texto<br><br>"
+                            f"<b>{atalho_linha.title()}</b>: selecione texto como com o mouse<br><br>"
                             "A tradução aparece aqui; peça a explicação só se precisar.", objectName="dica")
         self.vazio.setWordWrap(True)
         self.vazio.setAlignment(Qt.AlignCenter)
@@ -147,12 +147,12 @@ class Painel(QWidget):
 
         # ---- ações
         acoes = QHBoxLayout()
-        self.bt_explicar = QPushButton("💡  Explicar   Ctrl+E", objectName="primario")
+        self.bt_explicar = QPushButton("Explicar   (Ctrl+E)", objectName="primario")
         self.bt_explicar.setToolTip("Gerar a explicação deste trecho")
         self.bt_explicar.clicked.connect(self.pedirExplicacao.emit)
         self.bt_explicar.setEnabled(False)
         acoes.addWidget(self.bt_explicar, 1)
-        self.bt_copiar = QPushButton("⧉  Copiar")
+        self.bt_copiar = QPushButton("Copiar")
         self.bt_copiar.setToolTip("Copiar a tradução")
         self.bt_copiar.clicked.connect(self._copiar)
         self.bt_copiar.setEnabled(False)
@@ -166,7 +166,7 @@ class Painel(QWidget):
 
         # ---- PDF de contexto (RAG)
         rag = QHBoxLayout()
-        self.bt_anexar = QPushButton("📎  Anexar PDF do livro")
+        self.bt_anexar = QPushButton("Anexar PDF do livro")
         self.bt_anexar.setToolTip("O app passa a pesquisar no PDF para dar contexto às respostas (um pouco mais lento)")
         self.bt_anexar.clicked.connect(self.anexarPdf.emit)
         rag.addWidget(self.bt_anexar, 1)
@@ -178,7 +178,7 @@ class Painel(QWidget):
         self.ck_contexto.toggled.connect(self.usarContextoMudou.emit)
         self.ck_contexto.hide()
         rag.addWidget(self.ck_contexto)
-        self.bt_remover_pdf = QPushButton("✕", objectName="icone")
+        self.bt_remover_pdf = QPushButton("×", objectName="fechar")
         self.bt_remover_pdf.setToolTip("Remover PDF anexado")
         self.bt_remover_pdf.clicked.connect(self.removerPdf.emit)
         self.bt_remover_pdf.hide()
@@ -186,12 +186,12 @@ class Painel(QWidget):
         lay.addLayout(rag)
 
         novos = QHBoxLayout()
-        bt_rec = QPushButton(f"✂ Recorte  {_curto(atalho)}")
+        bt_rec = QPushButton(f"Recorte  {_curto(atalho)}")
         bt_rec.setToolTip(f"Recortar uma região da tela ({atalho.title()})")
         bt_rec.clicked.connect(self.pedirRecorte.emit)
         novos.addWidget(bt_rec, 1)
-        bt_lin = QPushButton(f"☰ Linha  {_curto(atalho_linha)}")
-        bt_lin.setToolTip(f"Clicar numa linha de texto da tela ({atalho_linha.title()})")
+        bt_lin = QPushButton(f"Texto  {_curto(atalho_linha)}")
+        bt_lin.setToolTip(f"Selecionar texto da tela como com o mouse ({atalho_linha.title()})")
         bt_lin.clicked.connect(self.pedirLinha.emit)
         novos.addWidget(bt_lin, 1)
         lay.addLayout(novos)
@@ -301,7 +301,7 @@ class Painel(QWidget):
     def erro(self, msg: str) -> None:
         if self._alvo is not None:
             self._alvo.texto = (self._alvo.texto if getattr(self._alvo, "_recebeu", False) else "") + \
-                f"\n\n⚠️ **Erro:** {msg}"
+                f"\n\n**Erro:** {msg}"
             self._alvo._recebeu = True
             self._render()
         self.ocupado(False)
@@ -328,7 +328,7 @@ class Painel(QWidget):
             return
         self.bt_anexar.hide()
         curto = nome if len(nome) <= 28 else nome[:25] + "…"
-        self.lb_pdf.setText(f"📘 {curto}" + (f"  ·  {detalhe}" if detalhe else ""))
+        self.lb_pdf.setText(f"PDF: {curto}" + (f"  ·  {detalhe}" if detalhe else ""))
         self.lb_pdf.setToolTip(nome)
         self.lb_pdf.show()
         self.ck_contexto.blockSignals(True)
@@ -346,7 +346,7 @@ class Painel(QWidget):
         if self._traducao:
             texto = re.sub(r"[*_`#>]", "", self._traducao.texto).strip()
             QGuiApplication.clipboard().setText(texto)
-            self.status.setText("Tradução copiada ✓")
+            self.status.setText("Tradução copiada")
 
     def _enviar(self) -> None:
         t = self.ed.text().strip()

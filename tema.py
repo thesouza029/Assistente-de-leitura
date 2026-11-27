@@ -87,6 +87,8 @@ QPushButton#primario:hover {{ background: {p['primario_hover']}; }}
 QPushButton#primario:disabled {{ background: {p['secundario']}; color: {p['texto2']}; }}
 QPushButton#icone {{ background: transparent; border-radius: 10px; padding: 4px 8px; font-size: {fonte + 1}px; }}
 QPushButton#icone:hover {{ background: {p['secundario']}; }}
+QPushButton#fechar {{ background: transparent; border-radius: 10px; padding: 0px 9px; font-size: {fonte + 9}px; }}
+QPushButton#fechar:hover {{ background: {p['secundario']}; }}
 
 QLineEdit {{ background: {p['superficie']}; border: 1px solid {p['borda']}; border-radius: 14px; padding: 9px 12px; }}
 QLineEdit:focus {{ border: 2px solid {p['foco']}; }}
