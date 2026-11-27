@@ -29,7 +29,8 @@ def traduzir_imagem(contexto: str | None = None) -> str:
 
 
 def traduzir_texto(texto: str, contexto: str | None = None) -> str:
-    return f'{_bloco_contexto(contexto)}Trecho selecionado na tela:\n"""{texto}"""\n\n{_TRADUZIR}'
+    return (f'{_bloco_contexto(contexto)}Trecho selecionado na tela, lido por OCR (pode ter pequenos '
+            f'erros de letras; corrija pelo contexto antes de traduzir):\n"""{texto}"""\n\n{_TRADUZIR}')
 
 
 EXPLICAR = """Agora explique esse mesmo trecho, de forma curta e didática:

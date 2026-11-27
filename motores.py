@@ -60,6 +60,18 @@ class StatusRede:
             time.sleep(15)
 
 
+def _conteudo(png: bytes, lido, contexto: str | None, b64):
+    """O que mandar ao Claude: no modo linha (texto já lido e sem fórmula) só o texto,
+    que é mais rápido; nos outros casos, a imagem do recorte."""
+    if lido is not None and lido.origem == "linha" and not lido.parece_formula and lido.texto.strip():
+        return prompts.traduzir_texto(lido.texto, contexto)
+    return [
+        {"type": "image", "source": {"type": "base64", "media_type": "image/png",
+                                     "data": b64(png).decode("utf-8")}},
+        {"type": "text", "text": prompts.traduzir_imagem(contexto)},
+    ]
+
+
 # ------------------------------------------------------------ IA local
 class MotorLocal:
     nome = "IA local"
@@ -242,13 +254,8 @@ class MotorClaude:
             if self._atual and self._atual.poll() is None:
                 self._atual.kill()
             self._atual = proc
-        content = [
-            {"type": "image", "source": {"type": "base64", "media_type": "image/png",
-                                         "data": base64.b64encode(png).decode()}},
-            {"type": "text", "text": prompts.traduzir_imagem(contexto)},
-        ]
         try:
-            yield from self._enviar(proc, content)
+            yield from self._enviar(proc, _conteudo(png, lido, contexto, base64.b64encode))
         finally:
             # prepara o próximo processo enquanto você lê a resposta
             threading.Thread(target=self.aquecer, daemon=True).start()
@@ -319,11 +326,7 @@ class MotorClaudeAPI:
             self.conversa.append({"role": "assistant", "content": "".join(partes) or "(sem resposta)"})
 
     def traduzir(self, png: bytes, lido, contexto: str | None, info: Info) -> Iterator[str]:
-        self.conversa = [{"role": "user", "content": [
-            {"type": "image", "source": {"type": "base64", "media_type": "image/png",
-                                         "data": base64.standard_b64encode(png).decode("utf-8")}},
-            {"type": "text", "text": prompts.traduzir_imagem(contexto)},
-        ]}]
+        self.conversa = [{"role": "user", "content": _conteudo(png, lido, contexto, base64.standard_b64encode)}]
         yield from self._stream()
 
     def explicar(self, info: Info) -> Iterator[str]:

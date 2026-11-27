@@ -20,6 +20,11 @@ MODOS = [("auto", "Automático"), ("local", "Só local"), ("claude", "Preferir C
 TEMAS = {"sistema": ("◐", "Tema: igual ao Windows"), "claro": ("☀", "Tema claro"), "escuro": ("☾", "Tema escuro")}
 
 
+def _curto(atalho: str) -> str:
+    """'ctrl+shift+x' -> 'Ctrl+Shift+X' (por extenso: símbolos como ⇧ ficam pequenos demais)."""
+    return atalho.title()
+
+
 def arredondar(pm: QPixmap, raio: int) -> QPixmap:
     out = QPixmap(pm.size())
     out.setDevicePixelRatio(pm.devicePixelRatio())
@@ -66,6 +71,7 @@ class Bloco(QFrame):
 
 class Painel(QWidget):
     pedirRecorte = Signal()
+    pedirLinha = Signal()
     pedirExplicacao = Signal()
     pergunta = Signal(str)
     modoMudou = Signal(str)
@@ -75,7 +81,7 @@ class Painel(QWidget):
     removerPdf = Signal()
     usarContextoMudou = Signal(bool)
 
-    def __init__(self, largura: int, atalho: str, modo: str, tema_cfg: str):
+    def __init__(self, largura: int, atalho: str, atalho_linha: str, modo: str, tema_cfg: str):
         super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
         self.largura = largura
         self.setAttribute(Qt.WA_TranslucentBackground)
@@ -132,7 +138,8 @@ class Painel(QWidget):
         self.lista.addStretch()
         self.area.setWidget(conteudo)
         lay.addWidget(self.area, 1)
-        self.vazio = QLabel(f"Aperte <b>{atalho.title()}</b> e selecione um trecho da tela.<br>"
+        self.vazio = QLabel(f"<b>{atalho.title()}</b>: recorte um trecho da tela<br>"
+                            f"<b>{atalho_linha.title()}</b>: clique numa linha de texto<br><br>"
                             "A tradução aparece aqui; peça a explicação só se precisar.", objectName="dica")
         self.vazio.setWordWrap(True)
         self.vazio.setAlignment(Qt.AlignCenter)
@@ -178,9 +185,16 @@ class Painel(QWidget):
         rag.addWidget(self.bt_remover_pdf)
         lay.addLayout(rag)
 
-        bt_rec = QPushButton(f"✂  Novo recorte   {atalho.title()}")
+        novos = QHBoxLayout()
+        bt_rec = QPushButton(f"✂ Recorte  {_curto(atalho)}")
+        bt_rec.setToolTip(f"Recortar uma região da tela ({atalho.title()})")
         bt_rec.clicked.connect(self.pedirRecorte.emit)
-        lay.addWidget(bt_rec)
+        novos.addWidget(bt_rec, 1)
+        bt_lin = QPushButton(f"☰ Linha  {_curto(atalho_linha)}")
+        bt_lin.setToolTip(f"Clicar numa linha de texto da tela ({atalho_linha.title()})")
+        bt_lin.clicked.connect(self.pedirLinha.emit)
+        novos.addWidget(bt_lin, 1)
+        lay.addLayout(novos)
         lay.addWidget(QLabel("Esc fecha  ·  Ctrl + / Ctrl − tamanho da letra", objectName="dica"))
 
         QShortcut(QKeySequence("Ctrl+E"), self, self._atalho_explicar)

@@ -97,8 +97,10 @@ class App(QObject):
         self._req = 0
         self.indice: IndicePDF | None = None
 
-        self.painel = Painel(self.cfg.largura_painel, self.cfg.atalho, self.cfg.modo_ia, self.cfg.tema)
+        self.painel = Painel(self.cfg.largura_painel, self.cfg.atalho, self.cfg.atalho_linha,
+                             self.cfg.modo_ia, self.cfg.tema)
         self.painel.pedirRecorte.connect(self.recortar)
+        self.painel.pedirLinha.connect(self.recortar_linha)
         self.painel.pedirExplicacao.connect(self.explicar)
         self.painel.pergunta.connect(self.perguntar)
         self.painel.modoMudou.connect(self.mudar_modo)
@@ -115,17 +117,21 @@ class App(QObject):
         self.recortador.cancelado.connect(self._cancelado)
         self._painel_estava_visivel = False
 
-        self.atalho = AtalhoGlobal(self.cfg.atalho)
-        qapp.installNativeEventFilter(self.atalho)
-        self.atalho.acionado.connect(self.recortar)
+        self.atalho = AtalhoGlobal(self.cfg.atalho, ident=0xA51)
+        self.atalho_linha = AtalhoGlobal(self.cfg.atalho_linha, ident=0xA52)
+        for a, slot in ((self.atalho, self.recortar), (self.atalho_linha, self.recortar_linha)):
+            qapp.installNativeEventFilter(a)
+            a.acionado.connect(slot)
 
         self._bandeja()
-        if not self.atalho.registrar():
-            self.tray.showMessage("Explicador", f"O atalho {self.cfg.atalho} já está em uso por outro programa. "
+        ocupados = [a.atalho for a in (self.atalho, self.atalho_linha) if not a.registrar()]
+        if ocupados:
+            self.tray.showMessage("Explicador", f"Atalho já em uso por outro programa: {', '.join(ocupados)}. "
                                   "Troque em ~/.assistente_pdf/config.json", QSystemTrayIcon.Warning)
         else:
             self.tray.showMessage("Explicador pronto",
-                                  f"Aperte {self.cfg.atalho.title()} e selecione um trecho da tela.",
+                                  f"{self.cfg.atalho.title()}: recortar um trecho  ·  "
+                                  f"{self.cfg.atalho_linha.title()}: selecionar linha",
                                   QSystemTrayIcon.Information, 4000)
         self._rodar(lambda s, parar: self.rot.aquecer())   # deixa os motores prontos
         if self.cfg.pdf_contexto and Path(self.cfg.pdf_contexto).exists():
@@ -160,6 +166,8 @@ class App(QObject):
         self.tray.setToolTip(f"Explicador — {self.cfg.atalho.title()} para recortar")
         menu = QMenu()
         menu.addAction(QAction(f"✂  Recortar trecho   {self.cfg.atalho.title()}", menu, triggered=self.recortar))
+        menu.addAction(QAction(f"☰  Selecionar linha   {self.cfg.atalho_linha.title()}", menu,
+                               triggered=self.recortar_linha))
         menu.addAction(QAction("Mostrar painel", menu, triggered=self.painel.show))
         menu.addAction(QAction("📎  Anexar PDF do livro…", menu, triggered=self.anexar_pdf))
         menu.addSeparator()
@@ -251,9 +259,13 @@ class App(QObject):
         self.cfg.save()
 
     # -------------------------------------------------------------- recorte
-    def recortar(self):
+    def recortar_linha(self, *_):
+        self.recortar("linha")
+
+    def recortar(self, modo: str = "regiao"):
         if self.recortador.ativo:
             return
+        modo = modo if modo in ("regiao", "linha") else "regiao"
         p = tema.paleta(self._escuro())
         # esconde o painel para ele não sair na "foto" da tela
         self._painel_estava_visivel = self.painel.isVisible()
@@ -264,11 +276,11 @@ class App(QObject):
 
             def iniciar():
                 self.painel.setWindowOpacity(1.0)
-                self.recortador.iniciar(p)
+                self.recortador.iniciar(p, modo)
 
             QTimer.singleShot(180, iniciar)
         else:
-            self.recortador.iniciar(p)
+            self.recortador.iniciar(p, modo)
 
     def _cancelado(self):
         if self._painel_estava_visivel:
@@ -280,7 +292,7 @@ class App(QObject):
         self._req += 1
         return self._req
 
-    def ao_recortar(self, img: QPixmap, screen):
+    def ao_recortar(self, img: QPixmap, screen, texto: str | None = None):
         rid = self._novo_pedido()
         self.painel.novo(img, screen)
         png = png_bytes(img)
@@ -290,7 +302,8 @@ class App(QObject):
         indice = self.indice
 
         def fn(s: Sinais, parar):
-            lido = ocr.ler(png)
+            # modo linha: relê só a linha escolhida, ampliada (mais preciso); recorte: lê agora
+            lido = ocr.ler_linha(png, texto) if texto is not None else ocr.ler(png)
             ctx_texto = None
             if usar_rag:
                 s.info.emit("buscando no PDF…")
@@ -389,6 +402,7 @@ class App(QObject):
         if self._atual:
             self._atual.parar.set()
         self.atalho.liberar()
+        self.atalho_linha.liberar()
         self.rot.encerrar()
         self.tray.hide()
         self.qapp.quit()

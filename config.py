@@ -11,8 +11,9 @@ CONFIG_FILE = APP_DIR / "config.json"
 
 @dataclass
 class Config:
-    # Atalho global para recortar a tela. Ex.: "ctrl+shift+x", "alt+q", "ctrl+shift+f1"
-    atalho: str = "ctrl+shift+x"
+    # Atalhos globais. Ex.: "ctrl+shift+x", "alt+q", "ctrl+shift+f1"
+    atalho: str = "ctrl+shift+x"          # recortar uma região da tela (print)
+    atalho_linha: str = "ctrl+shift+l"    # selecionar linha(s) de texto (OCR destaca as linhas)
 
     # "auto"   -> Claude quando há internet, senão IA local
     # "local"  -> sempre IA local (grátis, offline)
