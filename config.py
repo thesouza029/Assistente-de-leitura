@@ -43,6 +43,7 @@ class Config:
     tema: str = "sistema"             # "sistema", "claro" ou "escuro"
     tamanho_fonte: int = 15
     largura_painel: int = 460
+    distancia_borda: int = 24         # espaço entre o painel e a borda direita da tela (px)
 
     @classmethod
     def load(cls) -> "Config":

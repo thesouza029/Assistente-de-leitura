@@ -103,7 +103,7 @@ class App(QObject):
         self.indice: IndicePDF | None = None
 
         self.painel = Painel(self.cfg.largura_painel, self.cfg.atalho, self.cfg.atalho_linha,
-                             self.cfg.modo_ia, self.cfg.tema)
+                             self.cfg.modo_ia, self.cfg.tema, margem=self.cfg.distancia_borda)
         self.painel.pedirRecorte.connect(self.recortar)
         self.painel.pedirLinha.connect(self.recortar_linha)
         self.painel.pedirExplicacao.connect(self.explicar)

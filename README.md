@@ -91,6 +91,8 @@ O ícone **Σ** aparece na bandeja do sistema. Clique nele ou use `Ctrl+Shift+X`
 | `claude_via` | `"cli"` (Claude Code, usa o seu plano) ou `"api"` (`ANTHROPIC_API_KEY`, cobrado por uso) |
 | `tema` | `"sistema"`, `"claro"`, `"escuro"` |
 | `tamanho_fonte` | 11 a 24 |
+| `largura_painel` | largura do painel em px (ex.: `440`) |
+| `distancia_borda` | espaço entre o painel e a borda direita da tela, em px (padrão `24`; aumente para trazê-lo mais para o centro) |
 
 ## Arquitetura
 

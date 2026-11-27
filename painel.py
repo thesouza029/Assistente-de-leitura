@@ -1,4 +1,4 @@
-"""Painel lateral flutuante, com cantos arredondados, colado na direita da tela.
+"""Painel lateral flutuante, com cantos arredondados, perto da borda direita da tela.
 
 Primeiro mostra só a TRADUÇÃO. O botão "Explicar" (Ctrl+E) pede a explicação,
 e a caixa de texto aceita perguntas livres sobre o recorte.
@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import re
 
-from PySide6.QtCore import QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QGuiApplication, QKeySequence, QPainter, QPainterPath, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton, QScrollArea,
@@ -38,6 +38,41 @@ def arredondar(pm: QPixmap, raio: int) -> QPixmap:
     p.drawPixmap(0, 0, pm)
     p.end()
     return out
+
+
+class RotuloCurto(QLabel):
+    """Rótulo de uma linha que corta o texto com "…" em vez de alargar o painel.
+
+    O texto inteiro aparece na dica (tooltip) quando não cabe.
+    """
+
+    def __init__(self, texto: str = "", **kw):
+        super().__init__(**kw)
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.setMinimumWidth(40)
+        self._cheio = ""
+        self.setText(texto)
+
+    def setText(self, texto: str) -> None:  # noqa: N802 (nome do Qt)
+        self._cheio = texto
+        self._ajustar()
+
+    def text(self) -> str:
+        return self._cheio
+
+    def _ajustar(self) -> None:
+        curto = self.fontMetrics().elidedText(self._cheio, Qt.ElideRight, max(self.width(), 10))
+        super().setText(curto)
+        self.setToolTip(self._cheio if curto != self._cheio else "")
+
+    def resizeEvent(self, ev):  # noqa: N802
+        super().resizeEvent(ev)
+        self._ajustar()
+
+    def changeEvent(self, ev):  # noqa: N802 (a fonte muda com o tema e com Ctrl +/-)
+        super().changeEvent(ev)
+        if ev.type() in (QEvent.FontChange, QEvent.StyleChange):
+            self._ajustar()
 
 
 class Bloco(QFrame):
@@ -81,9 +116,12 @@ class Painel(QWidget):
     removerPdf = Signal()
     usarContextoMudou = Signal(bool)
 
-    def __init__(self, largura: int, atalho: str, atalho_linha: str, modo: str, tema_cfg: str):
+    def __init__(self, largura: int, atalho: str, atalho_linha: str, modo: str, tema_cfg: str,
+                 margem: int = 24):
         super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
         self.largura = largura
+        self.margem = max(0, margem)   # distância até a borda direita da tela
+        self._tela = None
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setWindowTitle("Explicador")
 
@@ -96,13 +134,10 @@ class Painel(QWidget):
         lay.setSpacing(10)
 
         # ---- cabeçalho
-        topo = QHBoxLayout()
         cab = QVBoxLayout()
         cab.setSpacing(0)
-        cab.addWidget(QLabel("Σ  Explicador", objectName="titulo"))
-        self.status = QLabel("Pronto", objectName="subtitulo")
-        cab.addWidget(self.status)
-        topo.addLayout(cab, 1)
+        topo = QHBoxLayout()
+        topo.addWidget(QLabel("Σ  Explicador", objectName="titulo"), 1)
         self.cb_modo = QComboBox()
         self.cb_modo.setToolTip("Qual IA usar")
         for k, rot in MODOS:
@@ -119,7 +154,11 @@ class Painel(QWidget):
         bt_fechar.setToolTip("Fechar (Esc)")
         bt_fechar.clicked.connect(self.hide)
         topo.addWidget(bt_fechar)
-        lay.addLayout(topo)
+        cab.addLayout(topo)
+        # status numa linha própria, com a largura toda; texto longo demais ganha "…" em vez de alargar o painel
+        self.status = RotuloCurto("Pronto", objectName="subtitulo")
+        cab.addWidget(self.status)
+        lay.addLayout(cab)
 
         # ---- miniatura do recorte
         self.miniatura = QLabel(objectName="miniatura")
@@ -222,8 +261,21 @@ class Painel(QWidget):
         self.temaMudou.emit(self._tema)
 
     def encaixar(self, screen) -> None:
+        """Põe o painel à direita da tela, afastado `margem` px da borda."""
+        self._tela = screen
         g = screen.availableGeometry()
-        self.setGeometry(g.right() - self.largura + 1, g.top(), self.largura, g.height())
+        largura = min(max(self.largura, self.minimumSizeHint().width()), g.width() - self.margem)
+        self.setGeometry(g.right() - self.margem - largura + 1, g.top(), largura, g.height())
+
+    def resizeEvent(self, ev):  # noqa: N802
+        # Se o conteúdo obrigar o painel a crescer (letra maior, por exemplo), ele cresce
+        # para a esquerda: a borda direita fica sempre no mesmo lugar, dentro da tela.
+        super().resizeEvent(ev)
+        if self._tela is not None:
+            g = self._tela.availableGeometry()
+            x = max(g.left(), g.right() - self.margem - self.width() + 1)
+            if x != self.x():
+                self.move(x, self.y())
 
     # ------------------------------------------------------------ conteúdo
     def _limpar(self) -> None:
