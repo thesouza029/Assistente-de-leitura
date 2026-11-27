@@ -7,8 +7,6 @@ Opcional: anexe o PDF do livro para respostas com o contexto dele (RAG).
 from __future__ import annotations
 
 import getpass
-import os
-import signal
 import subprocess
 import sys
 import threading
@@ -24,17 +22,13 @@ from PySide6.QtWidgets import QApplication, QFileDialog, QMenu, QMessageBox, QSy
 import ocr
 import tema
 from config import APP_DIR, Config
-from hotkey import AtalhoGlobal, motivo_sem_atalho, sessao_wayland
+from hotkey import AtalhoGlobal
 from motores import MotorErro, Roteador
 from painel import MODELOS, MODOS, Painel, info_modelo
 from rag import IndicePDF
 from recorte import Recortador
 
-WINDOWS = sys.platform == "win32"
-# Canal para mandar comandos à cópia aberta ("mostrar", "recortar", "texto", "sair").
-# No Linux é um arquivo de socket conhecido, que o iniciar.sh usa direto (bem mais rápido).
-NOME_SERVIDOR = f"assistente_leitura_{getpass.getuser()}" if WINDOWS else str(APP_DIR / "app.sock")
-COMANDOS = ("mostrar", "recortar", "texto", "sair")
+NOME_SERVIDOR = f"assistente_leitura_{getpass.getuser()}"   # canal para "mostre o painel"
 
 
 class Sinais(QObject):
@@ -127,7 +121,6 @@ class App(QObject):
         self.recortador = Recortador()
         self.recortador.recortado.connect(self.ao_recortar)
         self.recortador.cancelado.connect(self._cancelado)
-        self.recortador.falhou.connect(self._captura_falhou)
         self._painel_estava_visivel = False
 
         self.atalho = AtalhoGlobal(self.cfg.atalho, ident=0xA51)
@@ -137,19 +130,8 @@ class App(QObject):
             a.acionado.connect(slot)
 
         self._bandeja()
-        if not QSystemTrayIcon.isSystemTrayAvailable():
-            # sem bandeja (ex.: GNOME sem a extensão AppIndicator) não haveria como sair: o × fecha o app
-            self.painel.ao_fechar = self.sair
-        motivo = motivo_sem_atalho()
-        ocupados = [] if motivo else [a.atalho for a in (self.atalho, self.atalho_linha) if not a.registrar()]
-        if motivo:
-            self.tray.showMessage(
-                "Explicador", "Este sistema não deixa o app criar atalhos de teclado"
-                + (" (Wayland)" if motivo == "wayland" else f" ({motivo})")
-                + ". Use os botões do painel, ou crie atalhos do sistema para "
-                "\"iniciar.sh recortar\" e \"iniciar.sh texto\" (veja o README).",
-                QSystemTrayIcon.Warning, 8000)
-        elif ocupados:
+        ocupados = [a.atalho for a in (self.atalho, self.atalho_linha) if not a.registrar()]
+        if ocupados:
             self.tray.showMessage("Explicador", f"Atalho já em uso por outro programa: {', '.join(ocupados)}. "
                                   "Troque em ~/.assistente_pdf/config.json", QSystemTrayIcon.Warning)
         else:
@@ -168,7 +150,7 @@ class App(QObject):
         if self.cfg.pdf_contexto and Path(self.cfg.pdf_contexto).exists():
             self._carregar_indice(self.cfg.pdf_contexto)
 
-        # abrir o app de novo (iniciar.bat / iniciar.sh) manda comandos para esta cópia
+        # abrir o app de novo (iniciar.bat) mostra o painel desta cópia
         QLocalServer.removeServer(NOME_SERVIDOR)
         self.servidor = QLocalServer(self)
         self.servidor.newConnection.connect(self._nova_conexao)
@@ -184,17 +166,8 @@ class App(QObject):
 
     def _nova_conexao(self):
         con = self.servidor.nextPendingConnection()
-        con.readyRead.connect(lambda: self.comando(bytes(con.readAll()).decode("utf-8", "ignore")))
+        con.readyRead.connect(lambda: (con.readAll(), self.mostrar_painel()))
         con.disconnected.connect(con.deleteLater)
-
-    def comando(self, texto: str):
-        """Comandos vindos de fora (iniciar.bat / iniciar.sh, ou atalhos do sistema no Linux)."""
-        acoes = {"recortar": self.recortar, "texto": self.recortar_linha, "sair": self.sair}
-        acoes.get(texto.strip().lower(), self.mostrar_painel)()
-
-    def _captura_falhou(self, msg: str):
-        self.mostrar_painel()
-        self.painel.set_status(f"Erro: {msg}")
 
     # -------------------------------------------------------------- aparência
     def _escuro(self) -> bool:
@@ -554,13 +527,13 @@ class App(QObject):
         self.qapp.quit()
 
 
-def _enviar_comando(cmd: str = "mostrar") -> bool:
-    """Se já houver uma cópia aberta, manda o comando para ela (ex.: mostrar o painel)."""
+def _pedir_para_mostrar() -> bool:
+    """Se já houver uma cópia aberta, pede para ela mostrar o painel."""
     s = QLocalSocket()
     s.connectToServer(NOME_SERVIDOR)
     if not s.waitForConnected(800):
         return False
-    s.write(cmd.encode())
+    s.write(b"mostrar")
     s.flush()
     s.waitForBytesWritten(800)
     s.disconnectFromServer()
@@ -568,32 +541,18 @@ def _enviar_comando(cmd: str = "mostrar") -> bool:
 
 
 def _fechar_processo(pid: int) -> None:
-    if WINDOWS:
-        subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True,
-                       creationflags=subprocess.CREATE_NO_WINDOW)
-        return
-    try:
-        os.kill(pid, signal.SIGTERM)
-    except OSError:
-        pass
+    subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True,
+                   creationflags=subprocess.CREATE_NO_WINDOW)
 
 
 def main():
-    # comando opcional: app.py recortar | texto | sair | mostrar (usado pelos atalhos do sistema)
-    cmd = next((a.lower() for a in sys.argv[1:] if a.lower() in COMANDOS), "mostrar")
-    if sessao_wayland():
-        # No Wayland o app não consegue se posicionar à direita nem ficar por cima das outras
-        # janelas; pelo XWayland (xcb) consegue. A foto da tela vem do portal (captura.py).
-        os.environ.setdefault("QT_QPA_PLATFORM", "xcb")
     qapp = QApplication(sys.argv)
     qapp.setQuitOnLastWindowClosed(False)
     APP_DIR.mkdir(parents=True, exist_ok=True)
     trava = QLockFile(str(APP_DIR / "app.lock"))
     if not trava.tryLock(100):
-        if _enviar_comando(cmd):
-            return   # a cópia aberta recebeu o comando
-        if cmd == "sair":
-            return
+        if _pedir_para_mostrar():
+            return   # a cópia aberta mostrou o painel dela
         # cópia antiga (sem esse recurso) ou travada: oferece fechar e abrir esta
         _ok, pid, _host, _nome = trava.getLockInfo()
         resp = QMessageBox.question(
@@ -606,16 +565,10 @@ def main():
         _fechar_processo(pid)
         trava.removeStaleLockFile()
         if not trava.tryLock(3000):
-            onde = ("pelo Gerenciador de Tarefas (pythonw.exe)" if WINDOWS
-                    else "pelo monitor do sistema (processo python com app.py)")
-            QMessageBox.warning(None, "Explicador", f"Não consegui fechar a cópia antiga. "
-                                f"Feche-a {onde} e tente de novo.")
+            QMessageBox.warning(None, "Explicador", "Não consegui fechar a cópia antiga. "
+                                "Feche-a pelo Gerenciador de Tarefas (pythonw.exe) e tente de novo.")
             return
-    elif cmd == "sair":
-        return   # não havia cópia aberta para fechar
-    app = App(qapp)
-    if cmd in ("recortar", "texto"):
-        QTimer.singleShot(600, lambda: app.comando(cmd))
+    app = App(qapp)  # noqa: F841
     sys.exit(qapp.exec())
 
 

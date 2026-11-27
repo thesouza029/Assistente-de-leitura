@@ -61,7 +61,7 @@ def paleta(escuro: bool) -> dict:
 
 def estilo(p: dict, fonte: int) -> str:
     return f"""
-* {{ font-family: "Segoe UI Variable Text", "Segoe UI", "Noto Sans", "Ubuntu", "Cantarell", sans-serif; font-size: {fonte}px; color: {p['texto']}; }}
+* {{ font-family: "Segoe UI Variable Text", "Segoe UI", sans-serif; font-size: {fonte}px; color: {p['texto']}; }}
 #cartao {{ background: {p['fundo']}; border: 1px solid {p['borda']}; border-radius: 20px; }}
 #titulo {{ font-size: {fonte + 2}px; font-weight: 700; }}
 #subtitulo, #dica {{ color: {p['texto2']}; font-size: {fonte - 2}px; }}

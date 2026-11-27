@@ -1,3 +1,0 @@
-# Scripts do Linux precisam de fim de linha LF, mesmo se o projeto for baixado no Windows
-*.sh text eol=lf
-*.bat text eol=crlf

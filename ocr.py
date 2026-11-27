@@ -1,11 +1,7 @@
 """OCR offline usado só pelo motor local, para ganhar velocidade.
 
-Ordem de preferência:
-1. OCR embutido no Windows (rápido, mantém os espaços entre palavras).
-2. Tesseract, no Linux (`sudo apt install tesseract-ocr`): rápido, bom em inglês e
-   dá a caixa de cada palavra.
-3. RapidOCR (reserva, vem com o app): funciona em qualquer sistema, mas é bem mais
-   lento e às vezes junta palavras.
+Usa o OCR embutido no Windows (rápido, mantém os espaços entre palavras). Se ele
+não estiver disponível, cai para o RapidOCR.
 
 Se o recorte for texto comum, o motor local recebe o texto (resposta em poucos
 segundos). Se parecer fórmula ou gráfico, recebe a imagem.
@@ -14,14 +10,11 @@ from __future__ import annotations
 
 import asyncio
 import re
-import shutil
-import subprocess
 from dataclasses import dataclass
 
 SIMBOLOS = set("=+±×÷∑∏√∫^_|<>≤≥≈∼≠∝∞ΣΠβαεσλμθγδρτφχψωπ∂∈∀∃")
 
 _win = None      # OcrEngine do Windows
-_tess = None     # caminho do Tesseract (False = não instalado ou falhou)
 _rapid = None    # RapidOCR (reserva)
 
 
@@ -85,69 +78,10 @@ def carregar() -> None:
                 or OcrEngine.try_create_from_user_profile_languages()
         except Exception:
             _win = False
-    if not _win and not _tesseract():
-        _carregar_rapid()
-
-
-def _carregar_rapid():
-    global _rapid
-    if _rapid is None:
+    if not _win and _rapid is None:
         from rapidocr_onnxruntime import RapidOCR
 
         _rapid = RapidOCR()
-    return _rapid
-
-
-# ------------------------------------------------------------------ Tesseract (Linux)
-def _tesseract() -> str | None:
-    global _tess
-    if _tess is None:
-        _tess = shutil.which("tesseract") or False
-    return _tess or None
-
-
-def _tsv_tesseract(png: bytes, psm: int) -> tuple[list[Linha], float]:
-    """Roda o Tesseract (saída TSV: uma linha por palavra, com caixa e confiança)."""
-    r = subprocess.run([_tesseract(), "stdin", "stdout", "-l", "eng", "--psm", str(psm), "tsv"],
-                       input=png, capture_output=True, timeout=60)
-    if r.returncode != 0:
-        raise RuntimeError(r.stderr.decode("utf-8", "ignore")[:300])
-    return _ler_tsv(r.stdout.decode("utf-8", "ignore"))
-
-
-def _ler_tsv(tsv: str) -> tuple[list[Linha], float]:
-    # colunas: level page block par line word left top width height conf text (level 5 = palavra)
-    grupos: dict[tuple[int, int, int], list[Palavra]] = {}
-    confs = []
-    for linha in tsv.splitlines()[1:]:
-        c = linha.split("\t")
-        if len(c) < 12 or c[0] != "5" or not c[11].strip():
-            continue
-        try:
-            caixa = tuple(int(float(v)) for v in c[6:10])
-            conf = float(c[10])
-        except ValueError:
-            continue
-        grupos.setdefault((int(c[2]), int(c[3]), int(c[4])), []).append(Palavra(c[11].strip(), caixa))
-        confs.append(conf)
-    linhas = []
-    for chave in sorted(grupos):   # bloco, parágrafo, linha = ordem de leitura
-        ps = grupos[chave]
-        x0 = min(p.caixa[0] for p in ps)
-        y0 = min(p.caixa[1] for p in ps)
-        x1 = max(p.caixa[0] + p.caixa[2] for p in ps)
-        y1 = max(p.caixa[1] + p.caixa[3] for p in ps)
-        linhas.append(Linha(" ".join(p.texto for p in ps), (x0, y0, x1 - x0, y1 - y0), ps))
-    # confiança = parte das palavras lidas com segurança (conf ≥ 60 de 100); fórmula lida
-    # como texto dá muitas palavras inseguras, e aí o recorte vai como imagem
-    return linhas, (sum(c >= 60 for c in confs) / len(confs) if confs else 0.0)
-
-
-def _falhou_tesseract() -> None:
-    """Se o Tesseract der erro (ex.: sem o idioma inglês), passa a usar o RapidOCR."""
-    global _tess
-    _tess = False
-    _carregar_rapid()
 
 
 async def _ler_windows(png: bytes) -> list[str]:
@@ -214,15 +148,9 @@ def linhas(png: bytes, escala: float = 1.0) -> list[Linha]:
     tamanho original).
     """
     carregar()
-    achadas = None
     if _win:
         achadas = asyncio.run(_linhas_windows(png))
-    elif _tesseract():
-        try:
-            achadas = _tsv_tesseract(png, 3)[0]   # psm 3: tela inteira, layout automático
-        except Exception:  # noqa: BLE001
-            _falhou_tesseract()
-    if achadas is None:
+    else:
         resultado, _ = _rapid(png, use_cls=False)
         achadas = []
         for box, texto, _score in resultado or []:
@@ -260,7 +188,7 @@ def ler_selecao(segmentos: list[bytes], texto_reserva: str = "") -> ResultadoOCR
     partes = []
     try:
         for seg in segmentos:
-            partes.append(ler(_ampliar_cinza(seg), ja_ampliada=True).texto.strip())
+            partes.append(ler(_ampliar_cinza(seg)).texto.strip())
     except Exception:  # noqa: BLE001
         partes = []
     texto = re.sub(r"(\w)- (\w)", r"\1\2", " ".join(p for p in partes if p))
@@ -270,21 +198,12 @@ def ler_selecao(segmentos: list[bytes], texto_reserva: str = "") -> ResultadoOCR
     return analisar_texto(texto, "linha")
 
 
-def ler(png: bytes, ja_ampliada: bool = False) -> ResultadoOCR:
+def ler(png: bytes) -> ResultadoOCR:
     carregar()
-    linhas = None
     if _win:
         linhas = asyncio.run(_ler_windows(png))
         confianca = 1.0
-    elif _tesseract():
-        try:
-            # o Tesseract erra muito com letra do tamanho da tela: amplia 2× em cinza
-            img = png if ja_ampliada else _ampliar_cinza(png)
-            achadas, confianca = _tsv_tesseract(img, 6)   # psm 6: um bloco de texto (o recorte)
-            linhas = [l.texto for l in achadas]
-        except Exception:  # noqa: BLE001
-            _falhou_tesseract()
-    if linhas is None:
+    else:
         resultado, _ = _rapid(png, use_cls=False)
         resultado = sorted(resultado or [], key=lambda r: (round(r[0][0][1] / 12), r[0][0][0]))
         linhas = [r[1] for r in resultado]
