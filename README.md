@@ -27,6 +27,10 @@ fórmulas e gráficos, porque o app tira uma "print" do que você selecionou.
     para responder na hora.
   - **IA local, offline e grátis**: Ollama + `qwen3-vl` (lê texto e imagem).
   - No modo **Automático**, usa o Claude quando há internet e a IA local quando não há. Se um falhar, passa para o outro.
+- **Escolha do modelo local no painel**: **IA local 4b (leve)** ou **IA local 8b (precisa)**, logo
+  abaixo do título (também no menu do ícone Σ → IA local). Se o modelo escolhido não estiver
+  instalado no computador, ele aparece como "baixar"; o app pergunta se pode baixar e mostra o
+  progresso, e passa a usá-lo quando o download termina.
 - **RAG com o PDF do livro (opcional).** Anexe o PDF (botão "Anexar PDF do livro" no painel) e o app pesquisa nele
   a cada recorte, para traduzir e explicar com o contexto e os termos do próprio livro. Mostra a
   página provável de onde veio o trecho. Demora um pouco mais.
@@ -59,7 +63,8 @@ Por que a IA local é rápida:
    ```powershell
    setx OLLAMA_VULKAN 1
    ```
-3. Baixe o modelo local (o 8b é opcional, mais preciso e mais lento):
+3. Baixe o modelo local (o 8b é opcional, mais preciso e mais lento). Dá para fazer pelo próprio
+   app (escolha o modelo no painel e aceite o download) ou pelo terminal:
    ```powershell
    ollama pull qwen3-vl:4b-instruct
    ollama pull qwen3-vl:8b-instruct
@@ -75,6 +80,22 @@ O ícone **Σ** aparece na bandeja do sistema. Clique nele ou use `Ctrl+Shift+X`
 Sim, no modo **Só local** (ou no **Automático**, quando a internet cai). A IA local (Ollama), o
 OCR do Windows e a busca no PDF anexado rodam todos no seu computador. Só o Claude precisa de
 internet.
+
+## Computador mais fraco
+
+| Modelo | Download | Para quem |
+|---|---|---|
+| **4b (leve)** | 3,3 GB | Computadores mais fracos ou com pouca memória. Mais rápido. É o padrão numa instalação nova. |
+| **8b (precisa)** | 6,2 GB | Placa de vídeo com 8 GB (ex.: RX 6600). Erra menos conceitos, mas usa mais memória. |
+
+- Escolha no painel (segundo seletor, ao lado de "Automático"/"Só local"). A troca leva alguns
+  segundos (o app tira um modelo da memória e carrega o outro) e fica salva.
+- Sem placa de vídeo compatível, o Ollama roda o modelo no processador: funciona, mas fica bem
+  mais lento, principalmente com fórmulas (que vão como imagem). Nesse caso, use o modo
+  **Automático**: com internet o app usa o Claude, que não pesa no computador, e a IA local
+  fica para quando estiver offline.
+- O tamanho da letra e do painel também ajudam em telas menores: `Ctrl +`/`Ctrl −` e
+  `largura_painel` no `config.json`.
 
 ## Memória: o modelo local sai quando o app fecha
 

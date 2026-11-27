@@ -78,14 +78,14 @@ QLabel#chip_contexto {{ background: {p['contexto_bg']}; color: {p['contexto_txt'
     border-radius: 11px; padding: 4px 10px; font-size: {fonte - 2}px; }}
 QLabel#erro {{ color: {p['erro']}; }}
 
-QPushButton {{ background: {p['secundario']}; border: none; border-radius: 12px; padding: 8px 14px; }}
+QPushButton {{ background: {p['secundario']}; border: 2px solid transparent; border-radius: 12px; padding: 6px 12px; }}
 QPushButton:hover {{ background: {p['secundario_hover']}; }}
 QPushButton:disabled {{ color: {p['texto2']}; }}
 QPushButton:focus {{ outline: none; border: 2px solid {p['foco']}; }}
 QPushButton#primario {{ background: {p['primario']}; color: {p['primario_txt']}; font-weight: 600; }}
 QPushButton#primario:hover {{ background: {p['primario_hover']}; }}
 QPushButton#primario:disabled {{ background: {p['secundario']}; color: {p['texto2']}; }}
-QPushButton#icone {{ background: transparent; border-radius: 10px; padding: 4px 8px; font-size: {fonte + 1}px; }}
+QPushButton#icone {{ background: transparent; border-radius: 10px; padding: 2px 6px; font-size: {fonte + 1}px; }}
 QPushButton#icone:hover {{ background: {p['secundario']}; }}
 QPushButton#fechar {{ background: transparent; border-radius: 10px; padding: 0px 9px; font-size: {fonte + 9}px; }}
 QPushButton#fechar:hover {{ background: {p['secundario']}; }}

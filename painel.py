@@ -17,6 +17,21 @@ from PySide6.QtWidgets import (
 import tema
 
 MODOS = [("auto", "Automático"), ("local", "Só local"), ("claude", "Preferir Claude")]
+# Modelos locais que dá para escolher no painel: (nome no Ollama, nome curto, tipo, download, dica)
+MODELOS = [
+    ("qwen3-vl:4b-instruct", "4b", "leve", "3,3 GB",
+     "Mais rápida e usa menos memória. Boa para computadores mais fracos."),
+    ("qwen3-vl:8b-instruct", "8b", "precisa", "6,2 GB",
+     "Erra menos conceitos, mas é mais lenta e precisa de mais memória (ideal: placa de vídeo com 8 GB)."),
+]
+
+
+def info_modelo(modelo: str) -> tuple[str, str, str, str]:
+    """(nome curto, tipo, tamanho do download, dica) de um modelo, mesmo fora da lista."""
+    for m, curto, tipo, tam, dica in MODELOS:
+        if m == modelo:
+            return curto, tipo, tam, dica
+    return modelo, "", "", modelo
 TEMAS = {"sistema": ("Auto", "Tema: igual ao Windows"), "claro": ("Claro", "Tema claro"), "escuro": ("Escuro", "Tema escuro")}
 
 
@@ -110,6 +125,7 @@ class Painel(QWidget):
     pedirExplicacao = Signal()
     pergunta = Signal(str)
     modoMudou = Signal(str)
+    modeloMudou = Signal(str)
     temaMudou = Signal(str)
     fonteMudou = Signal(int)
     anexarPdf = Signal()
@@ -117,7 +133,7 @@ class Painel(QWidget):
     usarContextoMudou = Signal(bool)
 
     def __init__(self, largura: int, atalho: str, atalho_linha: str, modo: str, tema_cfg: str,
-                 margem: int = 24):
+                 margem: int = 24, modelo: str = MODELOS[0][0]):
         super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
         self.largura = largura
         self.margem = max(0, margem)   # distância até a borda direita da tela
@@ -138,13 +154,6 @@ class Painel(QWidget):
         cab.setSpacing(0)
         topo = QHBoxLayout()
         topo.addWidget(QLabel("Σ  Explicador", objectName="titulo"), 1)
-        self.cb_modo = QComboBox()
-        self.cb_modo.setToolTip("Qual IA usar")
-        for k, rot in MODOS:
-            self.cb_modo.addItem(rot, k)
-        self.cb_modo.setCurrentIndex(max(0, [k for k, _ in MODOS].index(modo)))
-        self.cb_modo.currentIndexChanged.connect(lambda i: self.modoMudou.emit(self.cb_modo.itemData(i)))
-        topo.addWidget(self.cb_modo)
         self.bt_tema = QPushButton(objectName="icone")
         self.bt_tema.clicked.connect(self._ciclar_tema)
         self._tema = tema_cfg
@@ -159,6 +168,24 @@ class Painel(QWidget):
         self.status = RotuloCurto("Pronto", objectName="subtitulo")
         cab.addWidget(self.status)
         lay.addLayout(cab)
+
+        # ---- qual IA usar e qual modelo local
+        ias = QHBoxLayout()
+        self.cb_modo = QComboBox()
+        self.cb_modo.setToolTip("Qual IA usar")
+        for k, rot in MODOS:
+            self.cb_modo.addItem(rot, k)
+        self.cb_modo.setCurrentIndex(max(0, [k for k, _ in MODOS].index(modo)))
+        self.cb_modo.currentIndexChanged.connect(lambda i: self.modoMudou.emit(self.cb_modo.itemData(i)))
+        ias.addWidget(self.cb_modo, 1)
+        self.cb_modelo = QComboBox()
+        self.cb_modelo.setToolTip("Modelo da IA local (offline). Use o 4b em computadores mais fracos.")
+        self._instalados: set[str] | None = None
+        self._preencher_modelos(modelo)
+        self.cb_modelo.currentIndexChanged.connect(
+            lambda i: i >= 0 and self.modeloMudou.emit(self.cb_modelo.itemData(i)))
+        ias.addWidget(self.cb_modelo, 1)
+        lay.addLayout(ias)
 
         # ---- miniatura do recorte
         self.miniatura = QLabel(objectName="miniatura")
@@ -236,6 +263,9 @@ class Painel(QWidget):
         lay.addLayout(novos)
         lay.addWidget(QLabel("Esc fecha  ·  Ctrl + / Ctrl − tamanho da letra", objectName="dica"))
 
+        # Foco inicial no seletor de IA (sem isso cairia no botão de tema, com borda de foco ao abrir)
+        self.cb_modo.setFocus()
+
         QShortcut(QKeySequence("Ctrl+E"), self, self._atalho_explicar)
         QShortcut(QKeySequence("Ctrl+="), self, lambda: self.fonteMudou.emit(+1))
         QShortcut(QKeySequence("Ctrl++"), self, lambda: self.fonteMudou.emit(+1))
@@ -259,6 +289,39 @@ class Painel(QWidget):
         self._tema = ordem[(ordem.index(self._tema) + 1) % 3] if self._tema in ordem else "sistema"
         self._atualizar_bt_tema()
         self.temaMudou.emit(self._tema)
+
+    # ------------------------------------------------------------ modelo local
+    def _preencher_modelos(self, atual: str) -> None:
+        """Lista os modelos; os que não estão instalados neste computador aparecem como "baixar"."""
+        self.cb_modelo.blockSignals(True)
+        self.cb_modelo.clear()
+        nomes = [m for m, *_ in MODELOS]
+        for m in nomes + ([atual] if atual and atual not in nomes else []):
+            curto, tipo, tam, dica = info_modelo(m)
+            falta = self._instalados is not None and m not in self._instalados
+            if falta:
+                texto = f"IA local {curto} (baixar{' ' + tam if tam else ''})"
+                dica = f"Não instalada neste computador. Escolha para baixar ({tam or 'tamanho desconhecido'}).\n{dica}"
+            else:
+                texto = f"IA local {curto}" + (f" ({tipo})" if tipo else "")
+            self.cb_modelo.addItem(texto, m)
+            self.cb_modelo.setItemData(self.cb_modelo.count() - 1, dica, Qt.ToolTipRole)
+        i = self.cb_modelo.findData(atual)
+        self.cb_modelo.setCurrentIndex(max(0, i))
+        self.cb_modelo.blockSignals(False)
+
+    def set_modelo(self, modelo: str) -> None:
+        """Mostra qual modelo está em uso (sem avisar o app de novo)."""
+        if self.cb_modelo.findData(modelo) < 0:
+            self._preencher_modelos(modelo)
+            return
+        self.cb_modelo.blockSignals(True)
+        self.cb_modelo.setCurrentIndex(self.cb_modelo.findData(modelo))
+        self.cb_modelo.blockSignals(False)
+
+    def set_instalados(self, instalados: set[str] | None) -> None:
+        self._instalados = instalados
+        self._preencher_modelos(self.cb_modelo.currentData())
 
     def encaixar(self, screen) -> None:
         """Põe o painel à direita da tela, afastado `margem` px da borda."""

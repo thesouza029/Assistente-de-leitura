@@ -125,6 +125,54 @@ class MotorLocal:
         except Exception:
             pass
 
+    def instalados(self) -> set[str] | None:
+        """Modelos já baixados neste computador (None se o Ollama não estiver rodando)."""
+        try:
+            r = requests.get(f"{self.cfg.ollama_url}/api/tags", timeout=2)
+            r.raise_for_status()
+            return {n for m in r.json().get("models") or [] for n in (m.get("name"), m.get("model")) if n}
+        except Exception:
+            return None
+
+    def baixar(self, modelo: str, info: Info, cancelado: Callable[[], bool]) -> None:
+        """Baixa um modelo pelo Ollama (`ollama pull`), informando o progresso.
+
+        Se o download for interrompido, o Ollama continua de onde parou na próxima vez.
+        """
+        try:
+            r = requests.post(f"{self.cfg.ollama_url}/api/pull", json={"model": modelo, "stream": True},
+                              stream=True, timeout=(3, 300))
+        except requests.ConnectionError as e:
+            raise MotorErro("Ollama não está rodando. Abra o Ollama.") from e
+        fases = {"pulling manifest": "começando…", "verifying sha256 digest": "conferindo o arquivo…",
+                 "writing manifest": "finalizando…"}
+        ultimo = None
+        try:
+            if r.status_code >= 400:
+                raise MotorErro(r.text[:200])
+            for line in r.iter_lines():
+                if cancelado():
+                    raise MotorErro("download interrompido")
+                if not line:
+                    continue
+                d = json.loads(line)
+                if d.get("error"):
+                    raise MotorErro(d["error"])
+                status = d.get("status", "")
+                if status == "success":
+                    return
+                total, feito = d.get("total") or 0, d.get("completed") or 0
+                if total > 50_000_000:   # a parte grande (os pesos do modelo)
+                    msg = f"{feito * 100 // total}% ({feito / 1e9:.1f} de {total / 1e9:.1f} GB)".replace(".", ",")
+                else:
+                    msg = fases.get(status, ultimo or "começando…")
+                if msg != ultimo:
+                    info(msg)
+                    ultimo = msg
+        finally:
+            r.close()
+        raise MotorErro("o download terminou sem confirmação do Ollama")
+
     def manter_vivo(self) -> None:
         """Renova o prazo do modelo na memória, só se ele já estiver carregado (não carrega à toa).
 

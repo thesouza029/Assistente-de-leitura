@@ -24,14 +24,11 @@ import tema
 from config import APP_DIR, Config
 from hotkey import AtalhoGlobal
 from motores import MotorErro, Roteador
-from painel import MODOS, Painel
+from painel import MODELOS, MODOS, Painel, info_modelo
 from rag import IndicePDF
 from recorte import Recortador
 
 NOME_SERVIDOR = f"assistente_leitura_{getpass.getuser()}"   # canal para "mostre o painel"
-
-MODELOS_LOCAIS = [("qwen3-vl:4b-instruct", "Rápida (4b)"),
-                  ("qwen3-vl:8b-instruct", "Precisa (8b)")]
 
 
 class Sinais(QObject):
@@ -103,7 +100,11 @@ class App(QObject):
         self.indice: IndicePDF | None = None
 
         self.painel = Painel(self.cfg.largura_painel, self.cfg.atalho, self.cfg.atalho_linha,
-                             self.cfg.modo_ia, self.cfg.tema, margem=self.cfg.distancia_borda)
+                             self.cfg.modo_ia, self.cfg.tema, margem=self.cfg.distancia_borda,
+                             modelo=self.cfg.modelo_local)
+        self._instalados: set[str] | None = None   # modelos locais já baixados neste computador
+        self._baixando: Tarefa | None = None
+        self.painel.modeloMudou.connect(self.escolher_modelo_local)
         self.painel.pedirRecorte.connect(self.recortar)
         self.painel.pedirLinha.connect(self.recortar_linha)
         self.painel.pedirExplicacao.connect(self.explicar)
@@ -139,6 +140,7 @@ class App(QObject):
                                   f"{self.cfg.atalho_linha.title()}: selecionar texto",
                                   QSystemTrayIcon.Information, 4000)
         self._rodar(lambda s, parar: self.rot.aquecer())   # deixa os motores prontos
+        self._rodar(lambda s, parar: self.rot.local.instalados(), feito=self._ao_ver_instalados)
         # Renova o prazo do modelo local enquanto o app está aberto. Fechou (de qualquer
         # jeito), parou de renovar: o Ollama libera a memória sozinho (motores.MANTER_CARREGADO).
         self._vivo = QTimer(self, interval=120_000, timeout=self._manter_local_vivo)
@@ -212,11 +214,13 @@ class App(QObject):
         menu.addSeparator()
         sub = menu.addMenu("IA local")
         grupo_mod = QActionGroup(sub)
-        for modelo, rot in MODELOS_LOCAIS:
-            a = QAction(rot, sub, checkable=True, checked=(modelo == self.cfg.modelo_local))
-            a.triggered.connect(lambda _=False, m=modelo: self.mudar_modelo_local(m))
+        self._acoes_modelo = {}
+        for modelo, curto, tipo, tam, _dica in MODELOS:
+            a = QAction(f"{curto} ({tipo}, {tam})", sub, checkable=True, checked=(modelo == self.cfg.modelo_local))
+            a.triggered.connect(lambda _=False, m=modelo: self.escolher_modelo_local(m))
             grupo_mod.addAction(a)
             sub.addAction(a)
+            self._acoes_modelo[modelo] = a
         menu.addSeparator()
         menu.addAction(QAction("Sair", menu, triggered=self.sair))
         self.tray.setContextMenu(menu)
@@ -234,19 +238,90 @@ class App(QObject):
             self.painel.cb_modo.setCurrentIndex(i)
         self._rodar(lambda s, parar: self.rot.aquecer())
 
+    # -------------------------------------------------------------- modelo local (4b / 8b)
+    def _ao_ver_instalados(self, instalados):
+        self._instalados = instalados
+        self.painel.set_instalados(instalados)
+
+    def _mostrar_modelo(self, modelo: str):
+        """Marca o modelo em uso no painel e no menu da bandeja."""
+        self.painel.set_modelo(modelo)
+        if modelo in self._acoes_modelo:
+            self._acoes_modelo[modelo].setChecked(True)
+        else:
+            for a in self._acoes_modelo.values():
+                a.setChecked(False)
+
+    def escolher_modelo_local(self, modelo: str):
+        """O estudante escolheu um modelo no painel ou na bandeja."""
+        if modelo == self.cfg.modelo_local:
+            return
+        curto = info_modelo(modelo)[0]
+        if self._baixando is not None:
+            self._mostrar_modelo(self.cfg.modelo_local)
+            self.painel.set_status("Espere o download terminar para trocar de modelo")
+            return
+        instalados = self.rot.local.instalados()   # rápido: pergunta ao Ollama deste computador
+        if instalados is not None:
+            self._ao_ver_instalados(instalados)
+            if modelo not in instalados:
+                self._oferecer_download(modelo)
+                return
+        self.mudar_modelo_local(modelo)
+        if instalados is None:
+            self.painel.set_status(f"IA local {curto} escolhida, mas o Ollama não está rodando")
+
     def mudar_modelo_local(self, modelo: str):
+        self._mostrar_modelo(modelo)
         if modelo == self.cfg.modelo_local:
             return
         antigo = self.cfg.modelo_local
         self.cfg.modelo_local = modelo
         self.cfg.save()
+        curto = info_modelo(modelo)[0]
+        carregar = self.cfg.modo_ia != "claude"
 
         def trocar(_s, _p):
-            self.rot.local.descarregar(antigo)   # libera a VRAM do modelo antigo
-            if self.cfg.modo_ia != "claude":
+            self.rot.local.descarregar(antigo)   # libera a memória do modelo antigo
+            if carregar:
                 self.rot.local.pre_carregar()
 
-        self._rodar(trocar)
+        self.painel.set_status(f"Carregando a IA local {curto}…" if carregar else f"IA local {curto} escolhida")
+        t0 = time.perf_counter()
+        self._rodar(trocar, feito=lambda _: carregar and self.painel.set_status(
+            f"IA local {curto} pronta ({time.perf_counter() - t0:.0f} s)"))
+
+    def _oferecer_download(self, modelo: str):
+        curto, tipo, tam, dica = info_modelo(modelo)
+        resp = QMessageBox.question(
+            self.painel, "Explicador",
+            f"A IA local {curto} ainda não está instalada neste computador.\n\n{dica}\n\n"
+            f"Baixar agora? São {tam or 'alguns GB'} e precisa de internet. Você pode continuar "
+            "usando o app enquanto baixa; quando terminar, ele passa a usar o modelo novo.",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)
+        if resp != QMessageBox.Yes:
+            self._mostrar_modelo(self.cfg.modelo_local)
+            return
+        self._baixar(modelo)
+
+    def _baixar(self, modelo: str):
+        curto = info_modelo(modelo)[0]
+        self._mostrar_modelo(self.cfg.modelo_local)   # continua usando o atual até terminar
+        self.painel.set_status(f"Baixando a IA local {curto}…")
+
+        def ok(_):
+            self._baixando = None
+            self._ao_ver_instalados((self._instalados or set()) | {modelo})
+            self.mudar_modelo_local(modelo)
+
+        def falhou(msg):
+            self._baixando = None
+            self.painel.set_status(f"Não consegui baixar a IA local {curto}: {msg}")
+
+        self._baixando = self._rodar(
+            lambda s, parar: self.rot.local.baixar(modelo, s.info.emit, parar.is_set),
+            info=lambda m: self.painel.set_status(f"Baixando a IA local {curto}: {m}"),
+            feito=ok, erro=falhou)
 
     # -------------------------------------------------------------- PDF (RAG)
     def anexar_pdf(self):
@@ -427,6 +502,7 @@ class App(QObject):
         t.s.feito.connect(fim)
         t.s.erro.connect(fim)
         self.pool.start(t)
+        return t
 
     def _manter_local_vivo(self):
         if self.cfg.modo_ia != "claude":
@@ -438,8 +514,9 @@ class App(QObject):
             return
         self._encerrado = True
         self._vivo.stop()
-        if self._atual:
-            self._atual.parar.set()
+        for t in (self._atual, self._baixando):
+            if t:
+                t.parar.set()
         self.atalho.liberar()
         self.atalho_linha.liberar()
         self.rot.encerrar()
