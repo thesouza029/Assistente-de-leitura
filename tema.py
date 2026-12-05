@@ -26,7 +26,7 @@ CLARO = {
     "secundario": "#ECE8F6",
     "secundario_hover": "#DFD9F0",
     "foco": "#7C63D6",
-    "erro": "#9B1C1C",
+    "erro": "#861818",         # também o texto do botão Cancelar (≥ 7:1 até no hover)
     "sombra_recorte": "rgba(30,27,46,110)",
 }
 
@@ -50,7 +50,7 @@ ESCURO = {
     "secundario": "#302E42",
     "secundario_hover": "#3B3952",
     "foco": "#B9A7F2",
-    "erro": "#FFB4AB",
+    "erro": "#FFC2BA",
     "sombra_recorte": "rgba(0,0,0,130)",
 }
 
@@ -85,6 +85,7 @@ QPushButton:focus {{ outline: none; border: 2px solid {p['foco']}; }}
 QPushButton#primario {{ background: {p['primario']}; color: {p['primario_txt']}; font-weight: 600; }}
 QPushButton#primario:hover {{ background: {p['primario_hover']}; }}
 QPushButton#primario:disabled {{ background: {p['secundario']}; color: {p['texto2']}; }}
+QPushButton#cancelar {{ color: {p['erro']}; font-weight: 600; }}
 QPushButton#icone {{ background: transparent; border-radius: 10px; padding: 2px 6px; font-size: {fonte + 1}px; }}
 QPushButton#icone:hover {{ background: {p['secundario']}; }}
 QPushButton#fechar {{ background: transparent; border-radius: 10px; padding: 0px 9px; font-size: {fonte + 9}px; }}
@@ -133,6 +134,7 @@ PARES = [
     ("texto", "pergunta_bg"), ("pergunta_tit", "pergunta_bg"),
     ("contexto_txt", "contexto_bg"), ("primario_txt", "primario"), ("primario_txt", "primario_hover"),
     ("texto", "secundario"), ("texto2", "secundario"), ("erro", "fundo"),
+    ("erro", "secundario"), ("erro", "secundario_hover"),   # botão Cancelar
 ]
 
 if __name__ == "__main__":

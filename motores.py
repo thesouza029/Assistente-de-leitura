@@ -15,6 +15,7 @@ Cada motor sabe fazer três coisas na mesma conversa:
 from __future__ import annotations
 
 import base64
+import http.client
 import json
 import os
 import shutil
@@ -23,6 +24,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import urllib.parse
 from pathlib import Path
 from typing import Callable, Iterator
 
@@ -33,6 +35,11 @@ import prompts
 from config import Config
 
 Info = Callable[[str], None]
+Cancelado = Callable[[], bool]
+
+
+def _nunca() -> bool:
+    return False
 
 
 class MotorErro(RuntimeError):
@@ -87,6 +94,9 @@ class MotorLocal:
     def __init__(self, cfg: Config):
         self.cfg = cfg
         self.conversa: list[dict] = []
+        self._conn: http.client.HTTPConnection | None = None   # pedido em andamento
+        self._lendo_imagem = False   # o pedido em andamento ainda está lendo uma imagem (sem 1ª palavra)
+        self._fechando = False
 
     # Opções fixas: mudar num_ctx/num_batch faz o Ollama recarregar o modelo (+10 s).
     def _opcoes(self, num_predict: int, temperatura: float) -> dict:
@@ -198,7 +208,38 @@ class MotorLocal:
         except Exception:
             pass
 
-    def _stream(self, num_predict: int, temperatura: float) -> Iterator[str]:
+    def encerrar(self) -> None:
+        self._fechando = True
+        self.descarregar()
+
+    def cancelar(self) -> None:
+        """Para o pedido em andamento.
+
+        Cortar a conexão faz o Ollama parar de escrever a resposta na hora. Mas a LEITURA de
+        uma imagem (antes da 1ª palavra) ele não interrompe: continuaria ocupando a placa por
+        até ~30 s e o próximo pedido ficaria na fila. Nesse caso o modelo é descarregado (o
+        llama-server.exe fecha e o trabalho para) e carregado de novo em segundo plano, para o
+        próximo recorte.
+        """
+        c = self._conn
+        if c is None:
+            return
+        lendo_imagem = self._lendo_imagem
+        if c.sock is not None:
+            try:
+                c.sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+        if lendo_imagem:
+            self._lendo_imagem = False
+            threading.Thread(target=self._reiniciar, daemon=True).start()
+
+    def _reiniciar(self) -> None:
+        self.descarregar()
+        if not self._fechando:
+            self.pre_carregar()
+
+    def _stream(self, num_predict: int, temperatura: float, cancelado: Cancelado = _nunca) -> Iterator[str]:
         body = {
             "model": self.cfg.modelo_local,
             "messages": [{"role": "system", "content": prompts.SYSTEM}] + self.conversa,
@@ -206,10 +247,33 @@ class MotorLocal:
             "keep_alive": MANTER_CARREGADO,
             "options": self._opcoes(num_predict, temperatura),
         }
-        r = self._post(body, True)
+        # http.client (e não requests) para ter o socket na mão: o Cancelar corta o pedido na hora,
+        # mesmo antes de o Ollama mandar qualquer resposta (veja cancelar()).
+        u = urllib.parse.urlsplit(self.cfg.ollama_url)
+        conn = http.client.HTTPConnection(u.hostname or "127.0.0.1", u.port or 11434, timeout=600)
+        conversa = self.conversa   # a resposta vai para ESTA conversa, mesmo se um recorte novo já começou
+        self._lendo_imagem = any(m.get("images") for m in conversa)
+        self._conn = conn
         partes = []
         try:
-            for line in r.iter_lines():
+            if cancelado():
+                return
+            try:
+                conn.request("POST", "/api/chat", json.dumps(body).encode("utf-8"),
+                             {"Content-Type": "application/json"})
+            except ConnectionRefusedError as e:
+                raise MotorErro("Ollama não está rodando. Abra o Ollama.") from e
+            if cancelado():   # cancelado enquanto conectava: o cancelar() pode não ter achado o socket
+                return
+            r = conn.getresponse()
+            if r.status == 404:
+                raise MotorErro(f"Modelo não instalado. Rode: ollama pull {self.cfg.modelo_local}")
+            if r.status >= 400:
+                raise MotorErro(f"Erro do Ollama: {r.read()[:200].decode('utf-8', 'ignore')}")
+            for line in r:
+                if cancelado():
+                    return
+                line = line.strip()
                 if not line:
                     continue
                 data = json.loads(line)
@@ -217,15 +281,25 @@ class MotorLocal:
                     raise MotorErro(f"Erro do Ollama: {data['error']}")
                 c = data.get("message", {}).get("content", "")
                 if c:
+                    if self._conn is conn:
+                        self._lendo_imagem = False   # a imagem já foi lida: agora cortar a conexão basta
                     partes.append(c)
                     yield c
                 if data.get("done"):
                     break
+        except (OSError, http.client.HTTPException) as e:
+            if cancelado():
+                return   # a conexão foi cortada de propósito (botão Cancelar)
+            raise MotorErro(f"A conexão com o Ollama caiu: {e}") from e
         finally:
-            r.close()  # se o pedido for cancelado (novo recorte), o Ollama para de gerar
-            self.conversa.append({"role": "assistant", "content": "".join(partes)})
+            if self._conn is conn:
+                self._conn = None
+                self._lendo_imagem = False
+            conn.close()   # se o pedido for abandonado (novo recorte), o Ollama para de gerar
+            conversa.append({"role": "assistant", "content": "".join(partes)})
 
-    def traduzir(self, png: bytes, lido: "ocr.ResultadoOCR", contexto: str | None, info: Info) -> Iterator[str]:
+    def traduzir(self, png: bytes, lido: "ocr.ResultadoOCR", contexto: str | None, info: Info,
+                 cancelado: Cancelado = _nunca) -> Iterator[str]:
         if lido.parece_formula:
             info("fórmula/gráfico: lendo a imagem…")
             msg = {"role": "user", "content": prompts.traduzir_imagem(contexto),
@@ -236,15 +310,15 @@ class MotorLocal:
             msg = {"role": "user", "content": prompts.traduzir_texto(lido.texto, contexto)}
             limite = min(900, len(lido.texto) // 2 + 80)   # a tradução tem ~o tamanho do original
         self.conversa = [msg]
-        yield from self._stream(limite, 0)
+        yield from self._stream(limite, 0, cancelado)
 
-    def explicar(self, info: Info) -> Iterator[str]:
+    def explicar(self, info: Info, cancelado: Cancelado = _nunca) -> Iterator[str]:
         self.conversa.append({"role": "user", "content": prompts.EXPLICAR})
-        yield from self._stream(self.cfg.max_tokens_resposta, 0.3)
+        yield from self._stream(self.cfg.max_tokens_resposta, 0.3, cancelado)
 
-    def perguntar(self, texto: str, info: Info) -> Iterator[str]:
+    def perguntar(self, texto: str, info: Info, cancelado: Cancelado = _nunca) -> Iterator[str]:
         self.conversa.append({"role": "user", "content": texto})
-        yield from self._stream(self.cfg.max_tokens_resposta, 0.3)
+        yield from self._stream(self.cfg.max_tokens_resposta, 0.3, cancelado)
 
 
 # ------------------------------------------------------- Claude (plano)
@@ -261,7 +335,9 @@ class MotorClaude:
         self.pasta.mkdir(exist_ok=True)
         self._reserva: subprocess.Popen | None = None
         self._atual: subprocess.Popen | None = None
+        self._em_curso: subprocess.Popen | None = None   # processo com uma resposta em andamento
         self._lock = threading.Lock()
+        self._lock_io = threading.Lock()                 # uma escrita por vez no stdin
 
     def instalado(self) -> bool:
         return Path(self.exe).exists()
@@ -293,34 +369,95 @@ class MotorClaude:
             if p and p.poll() is None:
                 p.kill()
 
-    def _enviar(self, proc: subprocess.Popen, content) -> Iterator[str]:
+    def _escrever(self, proc: subprocess.Popen, obj: dict) -> None:
+        with self._lock_io:
+            proc.stdin.write(json.dumps(obj) + "\n")
+            proc.stdin.flush()
+
+    def _interromper(self, proc: subprocess.Popen) -> None:
+        """Manda o Claude parar a resposta em andamento. O processo continua aberto,
+        então dá para fazer outra pergunta na mesma conversa depois."""
+        if proc.poll() is not None:
+            return
+        try:
+            self._escrever(proc, {"type": "control_request", "request_id": f"cancelar-{time.time_ns()}",
+                                  "request": {"subtype": "interrupt"}})
+        except OSError:
+            proc.kill()
+
+    def cancelar(self) -> None:
+        p = self._em_curso
+        if p is not None:
+            self._interromper(p)
+
+    @staticmethod
+    def _drenar(proc: subprocess.Popen) -> None:
+        """Depois de interromper, lê até o fim do turno para o próximo pedido começar limpo.
+        Se o Claude não parar em 10 s, fecha o processo."""
+        relogio = threading.Timer(10, proc.kill)
+        relogio.daemon = True
+        relogio.start()
+        try:
+            for line in proc.stdout:
+                try:
+                    if json.loads(line).get("type") == "result":
+                        return
+                except json.JSONDecodeError:
+                    continue
+        except (OSError, ValueError):
+            pass
+        finally:
+            relogio.cancel()
+
+    def _enviar(self, proc: subprocess.Popen, content, cancelado: Cancelado = _nunca) -> Iterator[str]:
+        if cancelado():
+            return
         msg = {"type": "user", "message": {"role": "user", "content": content}}
         try:
-            proc.stdin.write(json.dumps(msg) + "\n")
-            proc.stdin.flush()
+            self._escrever(proc, msg)
         except OSError as e:
             raise MotorErro("O processo do Claude fechou.") from e
-        recebeu = False
-        for line in proc.stdout:
-            try:
-                ev = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            tipo = ev.get("type")
-            if tipo == "stream_event":
-                e = ev.get("event", {})
-                if e.get("type") == "content_block_delta" and e.get("delta", {}).get("type") == "text_delta":
-                    recebeu = True
-                    yield e["delta"]["text"]
-            elif tipo == "result":
-                if ev.get("is_error"):
-                    raise MotorErro(f"Claude: {str(ev.get('result') or 'erro')[:200]}")
-                if not recebeu and ev.get("result"):
-                    yield ev["result"]
+        self._em_curso = proc
+        recebeu = terminou = False
+        try:
+            if cancelado():   # cancelado enquanto enviava: o cancelar() ainda não via este processo
                 return
-        raise MotorErro("O Claude não respondeu (verifique se o Claude Code está logado).")
+            for line in proc.stdout:
+                try:
+                    ev = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                tipo = ev.get("type")
+                if tipo == "stream_event":
+                    e = ev.get("event", {})
+                    if e.get("type") == "content_block_delta" and e.get("delta", {}).get("type") == "text_delta":
+                        if cancelado():
+                            return
+                        recebeu = True
+                        yield e["delta"]["text"]
+                elif tipo == "result":
+                    terminou = True
+                    if cancelado():
+                        return
+                    if ev.get("is_error"):
+                        raise MotorErro(f"Claude: {str(ev.get('result') or 'erro')[:200]}")
+                    if not recebeu and ev.get("result"):
+                        yield ev["result"]
+                    return
+            terminou = True   # o processo fechou (foi encerrado ou trocado por um recorte novo)
+            if cancelado():
+                return
+            raise MotorErro("O Claude não respondeu (verifique se o Claude Code está logado).")
+        finally:
+            if self._em_curso is proc:
+                self._em_curso = None
+            if not terminou and proc.poll() is None:
+                # cancelado no meio: garante que o Claude parou e consome o resto do turno
+                self._interromper(proc)
+                self._drenar(proc)
 
-    def traduzir(self, png: bytes, lido, contexto: str | None, info: Info) -> Iterator[str]:
+    def traduzir(self, png: bytes, lido, contexto: str | None, info: Info,
+                 cancelado: Cancelado = _nunca) -> Iterator[str]:
         with self._lock:
             proc = self._reserva if self._reserva and self._reserva.poll() is None else self._abrir()
             self._reserva = None
@@ -328,21 +465,21 @@ class MotorClaude:
                 self._atual.kill()
             self._atual = proc
         try:
-            yield from self._enviar(proc, _conteudo(png, lido, contexto, base64.b64encode))
+            yield from self._enviar(proc, _conteudo(png, lido, contexto, base64.b64encode), cancelado)
         finally:
             # prepara o próximo processo enquanto você lê a resposta
             threading.Thread(target=self.aquecer, daemon=True).start()
 
-    def _continuar(self, texto: str) -> Iterator[str]:
+    def _continuar(self, texto: str, cancelado: Cancelado) -> Iterator[str]:
         if not self._atual or self._atual.poll() is not None:
             raise MotorErro("A conversa com o Claude terminou. Faça um novo recorte.")
-        yield from self._enviar(self._atual, texto)
+        yield from self._enviar(self._atual, texto, cancelado)
 
-    def explicar(self, info: Info) -> Iterator[str]:
-        yield from self._continuar(prompts.EXPLICAR)
+    def explicar(self, info: Info, cancelado: Cancelado = _nunca) -> Iterator[str]:
+        yield from self._continuar(prompts.EXPLICAR, cancelado)
 
-    def perguntar(self, texto: str, info: Info) -> Iterator[str]:
-        yield from self._continuar(texto)
+    def perguntar(self, texto: str, info: Info, cancelado: Cancelado = _nunca) -> Iterator[str]:
+        yield from self._continuar(texto, cancelado)
 
 
 # ------------------------------------------------------- Claude (API)
@@ -354,6 +491,7 @@ class MotorClaudeAPI:
         self.rede = rede
         self._client = None
         self.conversa: list[dict] = []
+        self._resposta = None   # stream em andamento
 
     def disponivel(self) -> bool:
         tem = os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN") \
@@ -366,49 +504,71 @@ class MotorClaudeAPI:
     def encerrar(self) -> None:
         pass
 
-    def _stream(self) -> Iterator[str]:
+    def cancelar(self) -> None:
+        s = self._resposta
+        if s is not None:
+            try:
+                s.close()   # fecha a conexão: a API para de gerar
+            except Exception:
+                pass
+
+    def _stream(self, cancelado: Cancelado = _nunca) -> Iterator[str]:
         import anthropic
 
         if self._client is None:
             self._client = anthropic.Anthropic()
+        conversa = self.conversa
         partes = []
+        stream = None
         try:
             with self._client.beta.messages.stream(
                 model=self.cfg.claude_modelo_api,
                 max_tokens=4000,
                 system=prompts.SYSTEM,
-                messages=self.conversa,
+                messages=conversa,
                 output_config={"effort": "low"},
                 betas=["server-side-fallback-2026-07-01"],
                 fallbacks="default",
             ) as stream:
+                self._resposta = stream
+                if cancelado():
+                    return
                 for t in stream.text_stream:
+                    if cancelado():
+                        return
                     partes.append(t)
                     yield t
                 if stream.get_final_message().stop_reason == "refusal":
                     yield "\n\n_(O Claude recusou responder este recorte.)_"
-        except anthropic.AuthenticationError as e:
-            raise MotorErro("Chave da API do Claude inválida.") from e
-        except anthropic.RateLimitError as e:
-            raise MotorErro("Limite da API do Claude atingido.") from e
-        except anthropic.APIConnectionError as e:
-            raise MotorErro("Sem conexão com a API do Claude.") from e
-        except anthropic.APIStatusError as e:
-            raise MotorErro(f"Erro da API do Claude ({e.status_code}).") from e
+        except Exception as e:
+            if cancelado():
+                return   # a conexão foi fechada de propósito (botão Cancelar)
+            if isinstance(e, anthropic.AuthenticationError):
+                raise MotorErro("Chave da API do Claude inválida.") from e
+            if isinstance(e, anthropic.RateLimitError):
+                raise MotorErro("Limite da API do Claude atingido.") from e
+            if isinstance(e, anthropic.APIConnectionError):
+                raise MotorErro("Sem conexão com a API do Claude.") from e
+            if isinstance(e, anthropic.APIStatusError):
+                raise MotorErro(f"Erro da API do Claude ({e.status_code}).") from e
+            raise
         finally:
-            self.conversa.append({"role": "assistant", "content": "".join(partes) or "(sem resposta)"})
+            if stream is not None and self._resposta is stream:
+                self._resposta = None
+            conversa.append({"role": "assistant", "content": "".join(partes) or "(sem resposta)"})
 
-    def traduzir(self, png: bytes, lido, contexto: str | None, info: Info) -> Iterator[str]:
+    def traduzir(self, png: bytes, lido, contexto: str | None, info: Info,
+                 cancelado: Cancelado = _nunca) -> Iterator[str]:
         self.conversa = [{"role": "user", "content": _conteudo(png, lido, contexto, base64.standard_b64encode)}]
-        yield from self._stream()
+        yield from self._stream(cancelado)
 
-    def explicar(self, info: Info) -> Iterator[str]:
+    def explicar(self, info: Info, cancelado: Cancelado = _nunca) -> Iterator[str]:
         self.conversa.append({"role": "user", "content": prompts.EXPLICAR})
-        yield from self._stream()
+        yield from self._stream(cancelado)
 
-    def perguntar(self, texto: str, info: Info) -> Iterator[str]:
+    def perguntar(self, texto: str, info: Info, cancelado: Cancelado = _nunca) -> Iterator[str]:
         self.conversa.append({"role": "user", "content": texto})
-        yield from self._stream()
+        yield from self._stream(cancelado)
 
 
 # ------------------------------------------------------------ roteador
@@ -419,6 +579,7 @@ class Roteador:
         self.local = MotorLocal(cfg)
         self.claude = MotorClaudeAPI(cfg, self.rede) if cfg.claude_via == "api" else MotorClaude(cfg, self.rede)
         self.ultimo = None
+        self._em_uso = None   # motor que está respondendo agora (para o botão Cancelar)
 
     def aquecer(self) -> None:
         """Chamado ao abrir o app: deixa os motores prontos."""
@@ -429,7 +590,13 @@ class Roteador:
 
     def encerrar(self) -> None:
         self.claude.encerrar()
-        self.local.descarregar()
+        self.local.encerrar()
+
+    def cancelar(self) -> None:
+        """Interrompe a resposta em andamento dentro do próprio motor (para de gastar GPU/rede na hora)."""
+        m = self._em_uso
+        if m is not None:
+            m.cancelar()
 
     def ordem(self) -> list:
         if self.cfg.modo_ia == "local":
@@ -444,6 +611,7 @@ class Roteador:
             if cancelado():
                 return
             on_motor(m.nome)
+            self._em_uso = m
             gen = fazer(m)
             try:
                 primeiro = next(gen)
@@ -451,6 +619,8 @@ class Roteador:
                 self.ultimo = m
                 return
             except MotorErro as e:
+                if cancelado():
+                    return
                 erros.append(f"{m.nome}: {e}")
                 info(f"{m.nome} falhou, tentando o próximo…")
                 continue
@@ -461,13 +631,13 @@ class Roteador:
         raise MotorErro("Nenhum motor respondeu.\n" + "\n".join(erros))
 
     def traduzir(self, png, lido, contexto, info, on_motor, cancelado) -> Iterator[str]:
-        return self._tentar(self.ordem(), lambda m: m.traduzir(png, lido, contexto, info),
+        return self._tentar(self.ordem(), lambda m: m.traduzir(png, lido, contexto, info, cancelado),
                             info, on_motor, cancelado)
 
     def explicar(self, info, on_motor, cancelado) -> Iterator[str]:
         motor = self.ultimo or self.ordem()[0]
-        return self._tentar([motor], lambda m: m.explicar(info), info, on_motor, cancelado)
+        return self._tentar([motor], lambda m: m.explicar(info, cancelado), info, on_motor, cancelado)
 
     def perguntar(self, texto, info, on_motor, cancelado) -> Iterator[str]:
         motor = self.ultimo or self.ordem()[0]
-        return self._tentar([motor], lambda m: m.perguntar(texto, info), info, on_motor, cancelado)
+        return self._tentar([motor], lambda m: m.perguntar(texto, info, cancelado), info, on_motor, cancelado)

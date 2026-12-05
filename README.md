@@ -22,6 +22,14 @@ fórmulas e gráficos, porque o app tira uma "print" do que você selecionou.
 - **Tradução primeiro.** A primeira resposta é só a tradução, que é o mais rápido. A explicação
   (com o significado de cada símbolo, se houver fórmula) só é gerada quando você clica em
   **Explicar** (`Ctrl+E`). Também dá para fazer perguntas livres sobre o trecho.
+- **Cancelar.** Mandou o trecho errado? Enquanto a IA responde, o botão **Explicar** vira
+  **Cancelar** (ou aperte `Esc`). A IA para de trabalhar na hora, mesmo antes da primeira palavra:
+  - **Claude:** a resposta é interrompida e a conversa continua aberta para a próxima pergunta.
+  - **IA local, ainda lendo a imagem:** o Ollama não interrompe essa leitura. O app tira o
+    modelo da memória (a placa para na hora) e carrega de novo em segundo plano, para o próximo
+    recorte.
+  - **IA local, já escrevendo:** para na hora, e o próximo pedido começa sem fila.
+- **`Esc` no recorte** desiste da seleção e abre o painel do lado.
 - **Dois motores de IA, alternando sozinhos:**
   - **Claude**, pelo Claude Code instalado (usa o seu plano). Fica com um processo pré-aquecido
     para responder na hora.
@@ -103,8 +111,8 @@ Enquanto o app está aberto, o modelo fica carregado (processo `llama-server.exe
 responder na hora.
 - **Sair** (clique direito no ícone Σ da bandeja → Sair): o modelo é descarregado e o
   `llama-server.exe` fecha em ~1 s.
-- **Fechar o painel** (`×` ou `Esc`) **só esconde** o painel: o app continua na bandeja, pronto
-  para o atalho, e o modelo continua carregado.
+- **Fechar o painel** (`×`, ou `Esc` quando não há resposta em andamento) **só esconde** o
+  painel: o app continua na bandeja, pronto para o atalho, e o modelo continua carregado.
 - Se o app fechar de outro jeito (travou, Gerenciador de Tarefas), o Ollama libera a memória
   sozinho em até 5 min, porque o app parou de renovar o prazo do modelo.
 
@@ -119,7 +127,9 @@ estar rodando para a IA local funcionar.
 | Recortar um trecho da tela | `Ctrl+Shift+X` (configurável) |
 | Selecionar texto (como com o mouse) | `Ctrl+Shift+L` (configurável) |
 | Explicar o trecho | `Ctrl+E` |
-| Fechar o painel | `Esc` |
+| Cancelar a resposta em andamento | `Esc` (ou o botão Cancelar) |
+| Fechar o painel (sem resposta em andamento) | `Esc` |
+| Desistir do recorte e abrir o painel | `Esc` (durante o recorte) |
 | Tamanho da letra | `Ctrl +` / `Ctrl −` |
 
 ## Configuração (`%USERPROFILE%\.assistente_pdf\config.json`)

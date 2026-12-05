@@ -108,6 +108,7 @@ class App(QObject):
         self.painel.pedirRecorte.connect(self.recortar)
         self.painel.pedirLinha.connect(self.recortar_linha)
         self.painel.pedirExplicacao.connect(self.explicar)
+        self.painel.pedirCancelar.connect(self.cancelar)
         self.painel.pergunta.connect(self.perguntar)
         self.painel.modoMudou.connect(self.mudar_modo)
         self.painel.temaMudou.connect(self.mudar_tema)
@@ -388,14 +389,30 @@ class App(QObject):
             self.recortador.iniciar(p, modo)
 
     def _cancelado(self):
-        if self._painel_estava_visivel:
-            self.painel.show()
+        # Esc no recorte: nada foi selecionado, mas o painel abre do lado do mesmo jeito
+        self.mostrar_painel()
 
     def _novo_pedido(self) -> int:
         if self._atual is not None:
             self._atual.parar.set()   # cancela a resposta anterior (para de gastar GPU/rede)
+            self.rot.cancelar()
         self._req += 1
         return self._req
+
+    def cancelar(self):
+        """Botão Cancelar (ou Esc no painel): para a resposta em andamento na hora.
+
+        Corta o pedido no próprio motor (a conexão com o Ollama, ou um "interrupt" no
+        Claude), então a placa de vídeo / o plano param de trabalhar, mesmo antes da
+        primeira palavra.
+        """
+        t = self._atual
+        if t is not None:
+            t.parar.set()       # primeiro a marca, depois o corte: o motor sempre vê um dos dois
+            self._atual = None
+            self.rot.cancelar()
+        self._req += 1          # o que ainda chegar desse pedido é ignorado
+        self.painel.cancelado()
 
     def ao_recortar(self, img: QPixmap, screen, selecao=None):
         rid = self._novo_pedido()
@@ -409,6 +426,8 @@ class App(QObject):
         def fn(s: Sinais, parar):
             # modo linha: relê só o texto selecionado, ampliado (mais preciso); recorte: lê agora
             lido = ocr.ler_selecao(selecao.segmentos, selecao.texto) if selecao is not None else ocr.ler(png)
+            if parar.is_set():
+                return   # cancelado durante a leitura: nem chama a IA
             ctx_texto = None
             if usar_rag:
                 s.info.emit("buscando no PDF…")

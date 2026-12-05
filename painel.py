@@ -1,7 +1,8 @@
 """Painel lateral flutuante, com cantos arredondados, perto da borda direita da tela.
 
 Primeiro mostra só a TRADUÇÃO. O botão "Explicar" (Ctrl+E) pede a explicação,
-e a caixa de texto aceita perguntas livres sobre o recorte.
+e a caixa de texto aceita perguntas livres sobre o recorte. Enquanto a IA
+responde, no lugar do "Explicar" aparece "Cancelar" (Esc).
 """
 from __future__ import annotations
 
@@ -10,11 +11,13 @@ import re
 from PySide6.QtCore import QEvent, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QGuiApplication, QKeySequence, QPainter, QPainterPath, QPixmap, QShortcut
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton, QScrollArea,
+    QApplication, QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton, QScrollArea,
     QSizePolicy, QVBoxLayout, QWidget,
 )
 
 import tema
+
+MARCA_CANCELADO = "\n\n*(cancelado)*"   # * = itálico (no Qt, _texto_ sai sublinhado)
 
 MODOS = [("auto", "Automático"), ("local", "Só local"), ("claude", "Preferir Claude")]
 # Modelos locais que dá para escolher no painel: (nome no Ollama, nome curto, tipo, download, dica)
@@ -123,6 +126,7 @@ class Painel(QWidget):
     pedirRecorte = Signal()
     pedirLinha = Signal()
     pedirExplicacao = Signal()
+    pedirCancelar = Signal()
     pergunta = Signal(str)
     modoMudou = Signal(str)
     modeloMudou = Signal(str)
@@ -218,6 +222,12 @@ class Painel(QWidget):
         self.bt_explicar.clicked.connect(self.pedirExplicacao.emit)
         self.bt_explicar.setEnabled(False)
         acoes.addWidget(self.bt_explicar, 1)
+        # aparece no lugar do "Explicar" enquanto a IA responde
+        self.bt_cancelar = QPushButton("Cancelar   (Esc)", objectName="cancelar")
+        self.bt_cancelar.setToolTip("Parar a resposta agora (a IA para de processar na hora)")
+        self.bt_cancelar.clicked.connect(self.pedirCancelar.emit)
+        self.bt_cancelar.hide()
+        acoes.addWidget(self.bt_cancelar, 1)
         self.bt_copiar = QPushButton("Copiar")
         self.bt_copiar.setToolTip("Copiar a tradução")
         self.bt_copiar.clicked.connect(self._copiar)
@@ -261,7 +271,7 @@ class Painel(QWidget):
         bt_lin.clicked.connect(self.pedirLinha.emit)
         novos.addWidget(bt_lin, 1)
         lay.addLayout(novos)
-        lay.addWidget(QLabel("Esc fecha  ·  Ctrl + / Ctrl − tamanho da letra", objectName="dica"))
+        lay.addWidget(QLabel("Esc cancela ou fecha  ·  Ctrl + / Ctrl − tamanho da letra", objectName="dica"))
 
         # Foco inicial no seletor de IA (sem isso cairia no botão de tema, com borda de foco ao abrir)
         self.cb_modo.setFocus()
@@ -421,14 +431,44 @@ class Painel(QWidget):
             self._render()
         self.ocupado(False)
 
+    def cancelado(self) -> None:
+        """A resposta em andamento foi cancelada: marca o bloco e libera os botões."""
+        self._timer.stop()
+        b = self._alvo
+        if b is not None:
+            if getattr(b, "_recebeu", False):
+                b.texto += MARCA_CANCELADO
+            else:
+                b.texto = "*Cancelado.*"
+                if b is self._traducao:
+                    self._traducao = None   # não chegou tradução: nada para explicar ou copiar
+            b._recebeu = True
+            b._cancelado = True
+            b.corpo.setText(b.texto)
+            self._rolar_fim()
+        self.status.setText("Cancelado")
+        self.ocupado(False)
+
     def ocupado(self, sim: bool) -> None:
+        foco = QApplication.focusWidget()   # antes de desabilitar (o Qt tira o foco de quem desabilita)
         tem_recorte = self._traducao is not None
-        ja_explicou = any(isinstance(self.lista.itemAt(i).widget(), Bloco)
-                          and self.lista.itemAt(i).widget().objectName() == "bloco_explicacao"
+        ja_explicou = any(isinstance(w := self.lista.itemAt(i).widget(), Bloco)
+                          and w.objectName() == "bloco_explicacao" and not getattr(w, "_cancelado", False)
                           for i in range(self.lista.count()))
         self.bt_explicar.setEnabled(not sim and tem_recorte and not ja_explicou)
         self.ed.setEnabled(not sim and tem_recorte)
         self.bt_copiar.setEnabled(not sim and tem_recorte)
+        # "Cancelar" ocupa o lugar do "Explicar" enquanto a IA responde
+        if sim:
+            self.bt_cancelar.show()
+            if foco in (self.ed, self.bt_explicar, self.bt_copiar):
+                self.bt_cancelar.setFocus()
+            self.bt_explicar.hide()
+        else:
+            self.bt_explicar.show()
+            if foco is self.bt_cancelar and self.ed.isEnabled():
+                self.ed.setFocus()   # pronto para a próxima pergunta
+            self.bt_cancelar.hide()
 
     def set_status(self, s: str) -> None:
         self.status.setText(s)
@@ -459,7 +499,7 @@ class Painel(QWidget):
 
     def _copiar(self):
         if self._traducao:
-            texto = re.sub(r"[*_`#>]", "", self._traducao.texto).strip()
+            texto = re.sub(r"[*_`#>]", "", self._traducao.texto.replace(MARCA_CANCELADO, "")).strip()
             QGuiApplication.clipboard().setText(texto)
             self.status.setText("Tradução copiada")
 
@@ -471,6 +511,9 @@ class Painel(QWidget):
 
     def keyPressEvent(self, ev):
         if ev.key() == Qt.Key_Escape:
-            self.hide()
+            if self.bt_cancelar.isVisible():
+                self.pedirCancelar.emit()   # 1º Esc: para a resposta; o próximo fecha o painel
+            else:
+                self.hide()
             return
         super().keyPressEvent(ev)
